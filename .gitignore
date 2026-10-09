@@ -1,0 +1,74 @@
+# ===== 비밀 정보 (절대 커밋 금지) =====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+*.tfvars
+!*.tfvars.example
+
+# ===== 데이터 · 모델 · 개인정보 (S3에 보관) =====
+data/
+datasets/
+*.csv
+*.jsonl
+*.parquet
+models/
+checkpoints/
+mlruns/
+*.pt
+*.pth
+*.bin
+*.onnx
+*.safetensors
+*.pkl
+resumes/
+*.pdf
+
+# ===== OS · 에디터 =====
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# ===== Frontend (Node · React · Vite) =====
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ===== Backend (Java · Spring · Gradle) =====
+.gradle/
+backend/build/
+out/
+bin/
+*.class
+*.log
+HELP.md
+
+# ===== AI (Python) =====
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ===== Infra (Terraform) =====
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+crash.log
