@@ -1,10 +1,10 @@
 # 폴더별 리뷰 담당자. 해당 폴더를 수정한 PR에 리뷰어가 자동으로 지정됩니다.
-# 역할이 정해지면 아래 줄의 # 을 지우고 GitHub 아이디를 적으세요. (예: @minjun-k2)
 
-# /frontend/      @프론트엔드담당
-# /backend/       @백엔드담당
-# /infra/         @백엔드담당
-# /ai/training/   @AI모델담당
-# /ai/collector/  @AI서비스담당
-# /ai/inference/  @AI서비스담당
-# /docs/          @minjun-k2
+/frontend/web/    @Hyungjin1508
+/frontend/admin/  @hyeonnuk
+/backend/         @Hyungjin1508
+/infra/           @Hyungjin1508
+/ai/training/     @minjun-k2 @LimKyungSup
+/ai/collector/    @hyeonnuk
+/ai/inference/    @hyeonnuk
+/docs/            @minjun-k2

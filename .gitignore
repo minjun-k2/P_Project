@@ -8,9 +8,14 @@ credentials.json
 *.tfvars
 !*.tfvars.example
 
-# ===== 데이터 · 모델 · 개인정보 (S3에 보관) =====
+# ===== 데이터 · 모델 · 개인정보 (Cloud Storage에 보관) =====
 data/
 datasets/
+aihub/
+*.zip
+*.tar
+*.faiss
+*.index
 *.csv
 *.jsonl
 *.parquet
@@ -23,7 +28,6 @@ mlruns/
 *.onnx
 *.safetensors
 *.pkl
-resumes/
 *.pdf
 
 # ===== OS · 에디터 =====
