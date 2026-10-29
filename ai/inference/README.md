@@ -1,3 +1,3 @@
 # ai/inference
 
-AI 추론 서버 (FastAPI · ONNX Runtime)
+추론 워커 (롱 폴링 · ONNX Runtime · FAISS) - M1 → M2 → M3 검사

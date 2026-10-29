@@ -1,3 +1,3 @@
 # infra
 
-AWS 인프라 코드 (Terraform)
+Google Cloud 배포 설정 (VM · Docker Compose · GitHub Actions)
