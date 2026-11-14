@@ -1,3 +1,29 @@
 # ai/collector
 
 데이터 수집·정제 (AI Hub 정제 · AI 답변 수집 · 위험 답변 생성 · 119 신고 전사 정리)
+
+## 파일
+
+| 파일 | 하는 일 | 설명 |
+|---|---|---|
+| `build_tables.py` | AI Hub 압축 파일(zip) 안의 JSON을 표(parquet)로 바꾼다 | |
+| `remove_places.py` | 119 신고 전사문의 지명을 `[지명]`, 전화번호를 `[전화]`로 가린다 | [지명제거_설명.md](지명제거_설명.md) |
+| `dept_map.py` | 답변의 진료과 표기 77종을 서비스 안내 단위 22개로 맞춘다 | |
+| `build_m1_dataset.py` | M1 학습용 데이터셋(응급도 3단계 · 진료과 22단위)을 8:1:1로 나눠 만든다 | [M1데이터셋_설명.md](M1데이터셋_설명.md) |
+
+## 실행 순서
+
+AI Hub 데이터는 **각자 본인 계정으로** 받아 저장소 루트의 `data/aihub/`에 둡니다(`data/`는 커밋되지 않음).
+다른 곳에 두었다면 `AIHUB_DIR`(압축 파일 폴더)과 `P_DATA_DIR`(결과 폴더) 환경 변수로 지정합니다.
+
+```bash
+pip install pandas==2.3.3 pyarrow==21.0.0 numpy==2.0.2
+
+python ai/collector/build_tables.py       # data/aihub/*.zip → data/interim/*.parquet
+python ai/collector/remove_places.py      # → data/interim/call119_clean.parquet (약 3분)
+python ai/collector/build_m1_dataset.py   # → data/processed/m1/*.parquet
+```
+
+- 쓰는 AI Hub 데이터: 초거대 AI 헬스케어 질의응답(71762), 필수의료·전문 의학지식(71875·71874), 119 지능형 신고접수(71768, 라벨링 데이터만)
+- 결과 parquet에는 원문이 들어 있습니다. **커밋하지 말고**, 숫자만 담은 결과는 `data/stats/*.json`에 생깁니다.
+- 기준선 점수는 [ai/training/M1기준선_설명.md](../training/M1기준선_설명.md)
