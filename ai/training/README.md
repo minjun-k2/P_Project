@@ -12,6 +12,7 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 | `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
 | `m3/split_paragraphs.py` | M3 근거 문단: 국문 근거 문서를 384토큰(300~500자) 문단으로, 겹침 1문장, MinHash 중복 제거 | [M3문단_설명.md](m3/M3문단_설명.md) |
 | `m3/baselines.py` | M3 기준선: BM25 근거 검색 (Recall@5). 판정 기준선(KLUE-NLI 그대로)은 추가 예정 | [M3기준선_설명.md](m3/M3기준선_설명.md) |
+| `m3/train_nli.py` | M3 근거 판정 1단계: KLUE-NLI로 교차 인코더 학습 (맞음·다름·근거 없음). 이 모델 = 판정 기준선 | [M3기준선_설명.md](m3/M3기준선_설명.md) 5절 |
 
 입력은 `ai/collector/build_m1_dataset.py`가 만든 `data/processed/m1/`입니다([실행 순서](../collector/README.md#실행-순서)).
 
@@ -58,7 +59,9 @@ python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash          # �
 python ai/training/m3/split_paragraphs.py                                   # 근거 문단 → data/m3/paragraphs/v1.0/
 python ai/training/m3/baselines.py --dev_eval --limit 3000 --n_queries 200   # 동작 확인
 python ai/training/m3/baselines.py --dev_eval                                # BM25 기준선 → data/stats/stats_m3_bm25.json
-pytest ai/training/m3/test_split_paragraphs.py ai/training/m3/test_baselines.py   # 점검 (지어낸 문장)
+python ai/training/m3/train_nli.py --limit 400 --epochs 1                  # 판정 1단계 동작 확인
+python ai/training/m3/train_nli.py                                         # 판정 1단계 학습 → models/m3/nli-stage1-월일-01/
+pytest ai/training/m3                                                       # 점검 (지어낸 문장)
 ```
 
 - 근거 문단(설계서 3.3): 국문만, 100자 미만·1만 자 초과 문서 제외(3.2 F-07), KSS 문장 경계에서 384토큰·300~500자, 겹침 1문장, 20자 미만 제외, MinHash 0.9. 번호는 `E-`+7자리·`D-`+5자리(10.3)

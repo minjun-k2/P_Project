@@ -87,6 +87,22 @@ def sentence_id(n: int) -> str:
     return _fmt("S", n, 6)
 
 
+# ---------------------------------------------------------------- 재현성
+def set_seed(seed: int) -> None:
+    """random · numpy · (설치돼 있으면) torch 난수 시드를 함께 고정한다 (설계서 4.3: 시드 42 고정)."""
+    import random
+
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        import torch
+    except ImportError:
+        return
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
 # ---------------------------------------------------------------- 로그
 def get_logger(name: str) -> logging.Logger:
     """시간이 찍히는 로거. 로그에는 AI Hub 원문을 넣지 않고 번호와 숫자만 남긴다."""
@@ -143,25 +159,57 @@ def run_name(step: str, seq: int = 1) -> str:
     return f"{step}-{time.strftime('%m%d')}-{seq:02d}"
 
 
+MLRUNS_DIR = REPO / "mlruns"  # .gitignore로 커밋 제외
+
+
+def tracking_uri() -> str:
+    """기록 저장소. 환경 변수 MLFLOW_TRACKING_URI가 있으면 그 주소(팀 Cloud Storage·서버가 정해지면),
+    없으면 저장소의 mlruns/mlflow.db (sqlite). MLflow 3.x는 폴더(file) 방식을 기본으로 막아서 sqlite를 쓴다."""
+    env = os.environ.get("MLFLOW_TRACKING_URI")
+    if env:
+        return env
+    MLRUNS_DIR.mkdir(parents=True, exist_ok=True)
+    return "sqlite:///" + (MLRUNS_DIR / "mlflow.db").resolve().as_posix()
+
+
 @contextmanager
 def mlflow_run(target: str, name: str, params: dict[str, Any], stage: str = "탐색",
                owner: str = "LimKyungSup") -> Iterator[Any]:
-    """MLflow 실행을 연다. 실험 m3-*, 태그 model=M3·stage·owner, 파라미터에 커밋 해시를 함께 남긴다.
-    기록 저장소는 MLFLOW_TRACKING_URI(팀 Cloud Storage가 정해지면), 없으면 저장소의 mlruns/(커밋 제외).
-    MLflow가 설치돼 있지 않으면 None을 돌려주고 넘어간다(결과는 stats json에 남는다)."""
+    """MLflow 실행을 연다 (설계서 4.3 '7.'). 실험 m3-*, 태그 model=M3·stage·owner, 파라미터에 커밋 해시를 함께 남긴다.
+    결과물(artifact)은 mlruns/artifacts/ 에 둔다. MLflow가 없거나 설정에 실패하면 경고만 남기고 None을 돌려준다
+    (학습은 계속되고 결과는 data/stats/ json에 남는다). 학습 중 생긴 오류는 그대로 올려 보낸다."""
     if stage not in STAGES:
         raise ValueError(f"stage는 {STAGES} 중 하나여야 합니다")
+    log = get_logger("m3.tracking")
     try:
         import mlflow
+
+        mlflow.set_tracking_uri(tracking_uri())
+        exp_name = EXPERIMENTS[target]
+        if mlflow.get_experiment_by_name(exp_name) is None:
+            mlflow.create_experiment(exp_name, artifact_location=(MLRUNS_DIR / "artifacts" / exp_name).resolve().as_uri())
+        mlflow.set_experiment(exp_name)
+        run = mlflow.start_run(run_name=name)
+        mlflow.set_tags({"model": "M3", "stage": stage, "owner": owner})
+        mlflow.log_params({**{k: str(v) for k, v in params.items()}, "git_commit": git_commit()})
     except ImportError:
         yield None
         return
-    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "file:" + str(REPO / "mlruns")))
-    mlflow.set_experiment(EXPERIMENTS[target])
-    with mlflow.start_run(run_name=name) as run:
-        mlflow.set_tags({"model": "M3", "stage": stage, "owner": owner})
-        mlflow.log_params({**{k: str(v) for k, v in params.items()}, "git_commit": git_commit()})
+    except Exception as e:  # noqa: BLE001 - 기록 실패가 학습을 막지 않게 한다
+        log.warning("MLflow 기록을 건너뜁니다 (%s: %s). 결과는 data/stats/ json에 남습니다.", type(e).__name__, e)
+        try:
+            mlflow.end_run()
+        except Exception:  # noqa: BLE001
+            pass
+        yield None
+        return
+    try:
         yield run
+    except BaseException:
+        mlflow.end_run(status="FAILED")
+        raise
+    else:
+        mlflow.end_run()
 
 
 # ---------------------------------------------------------------- 검색 지표 (지표 이름: 설계서 10.3)
