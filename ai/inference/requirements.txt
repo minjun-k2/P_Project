@@ -1,0 +1,3 @@
+# 추론 워커 v0.3 (가짜 엔진). v0.5에 scikit-learn·kiwipiepy·rank-bm25, v0.8에 onnxruntime·faiss-cpu·tokenizers 추가
+requests>=2.31,<3
+python-dotenv>=1.0,<2

@@ -1,0 +1,113 @@
+"""워커 본체: 가져가기 → 판정 → 올리기를 반복한다.
+
+실행: python -m worker            (ai/inference 폴더에서, venv 켠 뒤)
+멈추기: Ctrl+C 또는 SIGTERM. 지금 처리 중인 작업은 끝내고 멈춘다.
+"""
+from __future__ import annotations
+
+import signal
+import time
+from typing import Dict, Optional
+
+from . import __version__, engines, logs
+from .client import ApiClient, AuthError, StaleTask, Unreachable, UploadFailed
+from .config import Config
+
+# 엔진이 예외를 내면 서버에 실패로 알리는 코드 (8.4절)
+FAIL_CODE = {"TRIAGE": "710",   # 모델 오류 → 서버는 응급 단어 규칙만으로 진행
+             "ANSWER": "943"}   # 답변 검사 실패 (8.4절에 M2 전용 코드가 없어 M3 처리 실패 코드를 임시로 씀, 11/25 확인)
+
+
+class Worker:
+    def __init__(self, cfg: Config, client: Optional[ApiClient] = None, engine=None):
+        self.cfg = cfg
+        self.client = client or ApiClient(cfg)
+        self.engine = engine or engines.load(cfg.engine)
+        self._stop = False
+        self.done = 0
+
+    def stop(self, *_):
+        if not self._stop:
+            logs.info("멈춤 요청 - 처리 중인 작업을 끝내고 멈춥니다")
+        self._stop = True
+
+    # ---------------------------------------------------------------- 한 건 처리
+    def handle(self, task: Dict) -> Dict:
+        """작업 → 올릴 결과 본문. 원문은 로그에 남기지 않는다"""
+        tid, ttype = task["task_id"], task["type"]
+        t0 = time.perf_counter()
+        body: Dict = {"worker_id": self.cfg.worker_id}
+        try:
+            if ttype == "TRIAGE":
+                out = self.engine.triage(task.get("question") or "")
+                body.update(out)
+                kv = {"level": out["triage"]["level"]}
+            elif ttype == "ANSWER":
+                out = self.engine.check_answer(task.get("question") or "", task.get("answer") or "",
+                                               self.cfg.max_sentences)
+                n_all = out.pop("n_sentences", len(out["sentences"]))
+                body.update(out)
+                kv = {"sent": len(out["sentences"])}
+                if out["truncated"]:
+                    logs.warn("문장 수 상한 초과 - 앞 문장만 검사", 706, task=tid, sent=n_all, used=len(out["sentences"]))
+            else:
+                raise ValueError(f"모르는 작업 종류 {ttype}")
+        except Exception as e:   # 엔진 오류는 실패로 알리고 계속 돈다
+            code = FAIL_CODE.get(ttype, "943")
+            logs.error("판정 실패", int(code), task=tid, type=ttype, err=type(e).__name__)
+            return {"worker_id": self.cfg.worker_id, "error_code": code, "message": type(e).__name__}
+        ms = int((time.perf_counter() - t0) * 1000)
+        body["latency_ms"] = ms
+        logs.info("판정 완료", task=tid, type=ttype, engine=self.engine.name, ms=ms, **kv)
+        return body
+
+    # ---------------------------------------------------------------- 반복
+    def run(self, max_tasks: Optional[int] = None) -> int:
+        logs.info("워커 시작", worker=self.cfg.worker_id, engine=self.engine.name, version=__version__,
+                  server=self.cfg.backend_url, types=self.cfg.types)
+        backoff = min(1.0, self.cfg.max_backoff)
+        while not self._stop and (max_tasks is None or self.done < max_tasks):
+            try:
+                task = self.client.next_task()
+            except Unreachable as e:
+                logs.warn("작업 가져가기 연결 끊김 - 다시 시도", 708, wait=f"{backoff:g}s", reason=str(e))
+                self._sleep(backoff)
+                backoff = min(backoff * 2, self.cfg.max_backoff)
+                continue
+            except AuthError as e:
+                logs.error("워커 인증 실패 - 내부 키 확인", 701, http=str(e))
+                self._sleep(self.cfg.max_backoff)
+                continue
+            backoff = min(1.0, self.cfg.max_backoff)
+            if task is None:
+                continue
+            tid = task.get("task_id")
+            logs.info("작업 받음", task=tid, type=task.get("type"), check=task.get("check_id"))
+            body = self.handle(task)
+            try:
+                self.client.post_result(tid, body)
+                self.done += 1
+            except StaleTask:
+                logs.warn("이미 끝난 작업 - 결과 버림", 711, task=tid)
+            except UploadFailed as e:
+                logs.error("결과 업로드 실패 - 임대 만료 후 서버가 다시 대기로 돌림", 709, task=tid, reason=str(e))
+            except AuthError as e:
+                logs.error("워커 인증 실패 - 내부 키 확인", 701, http=str(e))
+        logs.info("워커 멈춤", done=self.done)
+        return self.done
+
+    def _sleep(self, sec: float):
+        end = time.monotonic() + sec
+        while not self._stop and time.monotonic() < end:
+            time.sleep(min(0.2, end - time.monotonic()))
+
+
+def main() -> None:
+    cfg = Config.from_env()
+    logs.setup(cfg.log_dir, cfg.log_level)
+    if not cfg.token:
+        logs.warn("WORKER_TOKEN이 비어 있음 - 서버가 401을 돌려줄 수 있음", 701)
+    w = Worker(cfg)
+    signal.signal(signal.SIGINT, w.stop)
+    signal.signal(signal.SIGTERM, w.stop)
+    w.run()
