@@ -11,6 +11,10 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
 | `build_m2_draft.py` | M2 학습 데이터 임시판: 골라 둔 정상 답변에 위험 변형 규칙 적용 | 아래 'M2 학습' |
 | `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+답변 문장), 5분류 | 아래 'M2 학습' |
+| `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
+| `m3/split_paragraphs.py` | M3 근거 문단: 국문 근거 문서를 384토큰(300~500자) 문단으로, 겹침 1문장, MinHash 중복 제거 | [M3문단_설명.md](m3/M3문단_설명.md) |
+| `m3/baselines.py` | M3 기준선: BM25 근거 검색 (Recall@5). 판정 기준선(KLUE-NLI 그대로)은 추가 예정 | [M3기준선_설명.md](m3/M3기준선_설명.md) |
+| `m3/train_nli.py` | M3 근거 판정 1단계: KLUE-NLI로 교차 인코더 학습 (맞음·다름·근거 없음). 이 모델 = 판정 기준선 | [M3기준선_설명.md](m3/M3기준선_설명.md) 5절 |
 
 입력은 `ai/collector/build_m1_dataset.py`가 만든 `data/processed/m1/`입니다([실행 순서](../collector/README.md#실행-순서)).
 
@@ -85,3 +89,30 @@ python ai/training/train_m2.py --epochs 3 --batch_size 32 --run_name v0
 즉 모델이 **규칙 문구를 외우기 쉽다**. 그래서
 - 규칙 데이터 점수는 실제 성능보다 높게 나온다. 최종 성능은 실제 AI 답변으로 만든 M2 시험지(500문장)로 잰다.
 - 끼우기 문구는 더 다양하게, 미묘한 규칙(UC-02 등)은 더 많이 넣는 쪽으로 규칙을 고친다(검수 때).
+
+## M3 근거 대조 (`m3/`, 설계서 10.2)
+
+입력은 `ai/collector/build_tables.py medknow`가 만든 `data/interim/medknow_docs.parquet`입니다([실행 순서](../collector/README.md#실행-순서)).
+
+```bash
+pip install -r ai/training/m3/requirements.txt
+python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash          # 동작 확인
+python ai/training/m3/split_paragraphs.py                                   # 근거 문단 → data/m3/paragraphs/v1.0/
+python ai/training/m3/baselines.py --dev_eval --limit 3000 --n_queries 200   # 동작 확인
+python ai/training/m3/baselines.py --dev_eval                                # BM25 기준선 → data/stats/stats_m3_bm25.json
+python ai/training/m3/train_nli.py --limit 400 --epochs 1                  # 판정 1단계 동작 확인
+python ai/training/m3/train_nli.py                                         # 판정 1단계 학습 → models/m3/nli-stage1-월일-01/
+pytest ai/training/m3                                                       # 점검 (지어낸 문장)
+```
+
+- 근거 문단(설계서 3.3): 국문만, 100자 미만·1만 자 초과 문서 제외(3.2 F-07), KSS 문장 경계에서 384토큰·300~500자, 겹침 1문장, 20자 미만 제외, MinHash 0.9. 번호는 `E-`+7자리·`D-`+5자리(10.3)
+- 평가: 설계서 평가셋(근거 검색 val · M3 시험 300쌍)이 생기기 전까지는 `--dev_eval` 임시 평가셋. k1·b는 검증으로 고르고 시험은 한 번만 본다
+- MLflow 실험 이름: `m3-retriever` · `m3-nli` · `m3-compare`, 태그 `model=M3`·`stage`·`owner` (설계서 4.3)
+
+| 결과 | 위치 (Cloud Storage는 같은 모양) | 커밋 |
+|---|---|---|
+| 근거 문단·학습 데이터·임시 평가셋 (원문 포함) | `data/m3/{종류}/{데이터 버전}/` | 안 함 |
+| FAISS 색인 (예정) | `data/index/m3/{모델 버전}/faiss.index` · `id_map.json` | 안 함 |
+| 모델 패키지 (예정) | `models/m3/{모델 버전}/` | 안 함 |
+| 점수(숫자만) | `data/stats/stats_m3_*.json` | 안 함 |
+| MLflow 기록(설치했을 때) | `mlruns/` | 안 함 |
