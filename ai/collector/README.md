@@ -19,7 +19,8 @@ AI Hub 데이터는 **각자 본인 계정으로** 받아 저장소 루트의 `d
 ```bash
 pip install pandas==2.3.3 pyarrow==21.0.0 numpy==2.0.2
 
-python ai/collector/build_tables.py       # data/aihub/*.zip → data/interim/*.parquet
+python ai/collector/build_tables.py call119 healthqa   # M1에 필요한 두 데이터만 data/interim/*.parquet로
+                                                      # (인자 없이 돌리면 의학지식 71875·71874까지 읽음 → M3용)
 python ai/collector/remove_places.py      # → data/interim/call119_clean.parquet (약 3분)
 python ai/collector/build_m1_dataset.py   # → data/processed/m1/*.parquet
 ```
