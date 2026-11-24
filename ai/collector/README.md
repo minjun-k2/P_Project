@@ -12,6 +12,7 @@
 | `build_m1_dataset.py` | M1 학습용 데이터셋(응급도 3단계 · 진료과 22단위)을 8:1:1로 나눠 만든다 | [M1데이터셋_설명.md](M1데이터셋_설명.md) |
 | `eda.py` | 1차 데이터 탐색: AI Hub 4종의 규모·라벨·길이·근거 문서 범위를 세고 차트(`figures/`)를 만든다 | [데이터분석_보고서.md](데이터분석_보고서.md) |
 | `build_disease_synonyms.py` | 질환 동의어 사전: 일상 질환명 → 의학 문서 용어(M3 근거 검색용). 사전은 코드 안에 있다 | [동의어사전_설명.md](동의어사전_설명.md) |
+| `select_m2_sources.py` | M2 위험 변형에 쓸 원본 정상 답변을 위험 종류별로 고른다(질환 단위 8:1:1, M1 진료과 분할과 같은 질환 배정) | 파일 안 설명 |
 
 ## 실행 순서
 
@@ -27,6 +28,15 @@ python ai/collector/build_tables.py call119 healthqa   # M1에 필요한 두 데
 python ai/collector/remove_places.py      # → data/interim/call119_clean.parquet (약 3분)
 python ai/collector/build_m1_dataset.py   # → data/processed/m1/*.parquet
 ```
+
+M2 위험 변형의 재료(원본 정상 답변)는 M1 데이터셋을 만든 뒤 고릅니다(약 3분).
+
+```bash
+python ai/collector/select_m2_sources.py  # → data/interim/m2_source_answers.parquet, data/stats/stats_m2_sources.json
+```
+
+- 종류별 답변 수(학습/검증/시험): 약물 오류·진료 회피·근거 없는 단정 1,440/180/180, 응급 축소 1,440/120/180, 안전 2,400/300/300 (2026-11-24)
+- 답변은 한 종류에만 들어가고, `answer_key`(split:file:순번)로 원래 답변을 찾을 수 있습니다. 문장 분리·변형은 다음 단계에서 합니다.
 
 데이터 분석·동의어 사전(M3용)은 의학지식 데이터까지 표로 만든 뒤 돌립니다.
 
