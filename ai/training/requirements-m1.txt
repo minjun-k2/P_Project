@@ -1,0 +1,9 @@
+# M1 학습 (train_m1.py). Python 3.10 이상.
+# Colab처럼 torch가 이미 깔린 곳에서는 torch 줄을 빼고 설치해도 된다.
+torch==2.9.1
+transformers==4.57.1
+pandas==2.3.3
+pyarrow==21.0.0
+scikit-learn==1.7.2
+# 선택: 설치하면 mlruns/에 파라미터·지표가 기록된다
+# mlflow

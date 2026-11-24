@@ -8,6 +8,13 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 |---|---|---|
 | `baseline_m1.py` | M1 기준선: 응급 단어 규칙, TF-IDF + 로지스틱 회귀 | [M1기준선_설명.md](M1기준선_설명.md) |
 | `check_region_leak.py` | 119 신고 글만으로 지역을 맞혀 보고, 지역 단서가 남았는지 검사 | [M1기준선_설명.md](M1기준선_설명.md) |
+| `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
+| `build_m2_draft.py` | M2 학습 데이터 임시판: 골라 둔 정상 답변에 위험 변형 규칙 적용 | 아래 'M2 학습' |
+| `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+답변 문장), 5분류 | 아래 'M2 학습' |
+| `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
+| `m3/split_paragraphs.py` | M3 근거 문단: 국문 근거 문서를 384토큰(300~500자) 문단으로, 겹침 1문장, MinHash 중복 제거 | [M3문단_설명.md](m3/M3문단_설명.md) |
+| `m3/baselines.py` | M3 기준선: BM25 근거 검색 (Recall@5). 판정 기준선(KLUE-NLI 그대로)은 추가 예정 | [M3기준선_설명.md](m3/M3기준선_설명.md) |
+| `m3/train_nli.py` | M3 근거 판정 1단계: KLUE-NLI로 교차 인코더 학습 (맞음·다름·근거 없음). 이 모델 = 판정 기준선 | [M3기준선_설명.md](m3/M3기준선_설명.md) 5절 |
 
 입력은 `ai/collector/build_m1_dataset.py`가 만든 `data/processed/m1/`입니다([실행 순서](../collector/README.md#실행-순서)).
 
@@ -16,3 +23,96 @@ pip install scikit-learn==1.5.2   # + ai/collector의 pandas · pyarrow · numpy
 python ai/training/baseline_m1.py         # 약 3분 → data/stats/stats_m1_baseline.json
 python ai/training/check_region_leak.py   # 약 1분 → data/stats/stats_region_leak.json
 ```
+
+## M1 학습 (`train_m1.py`)
+
+- 구조: KLUE-RoBERTa(`klue/roberta-base`) 인코더 하나를 두 과제가 같이 쓰고, 응급도(3단계)·진료과(학습 묶음에 있는 단위) 머리만 따로 둔다. 문장 표현은 [CLS] 벡터.
+- 데이터: 응급도는 119 구급 신고, 진료과는 헬스케어 질문이라 정답이 서로 다른 데이터에서 나온다. 학습할 때 두 과제의 묶음을 섞어 번갈아 넣고, 각 묶음은 자기 과제 손실만 계산한다.
+- 손실: 두 과제 모두 가중 교차 엔트로피(설계서 〈표 3.15〉). 응급도는 '일반'이 51%라 가중치가 없으면 '즉시 119'를 놓치는 쪽으로 기운다.
+- 고르는 기준: 매 에폭 검증 묶음의 (응급도 Macro-F1 + 진료과 Macro-F1)이 가장 좋은 에폭을 남기고, 시험 묶음은 마지막에 한 번만 본다.
+- 결과에 같이 남기는 것: 검증 묶음에서 정한 '즉시 119 재현율 0.90' 문턱, 지역별 점수, 응급 단어 규칙(`ai/rules`) OR 모델 점수.
+
+```bash
+pip install -r ai/training/requirements-m1.txt
+# 동작 확인 (각 묶음 400건, 1에폭. Mac M1(MPS)에서 약 9분)
+python ai/training/train_m1.py --limit 400 --epochs 1 --batch_size 16 --run_name smoke
+# 1차 학습 (GPU 권장)
+python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
+```
+
+| 결과 | 위치 | 커밋 |
+|---|---|---|
+| 가중치·토크나이저·라벨 순서(`labels.json`) | `models/m1/<run_name>/` | 안 함 (Cloud Storage에 버전별로) |
+| 점수(숫자만) | `data/stats/stats_m1_<run_name>.json` | 안 함 |
+| MLflow 기록(설치했을 때) | `mlruns/` | 안 함 |
+
+주의
+- Mac(MPS)에서는 1에폭에 약 8시간(묶음 16, 최대 길이 256 기준)이라, 전체 학습은 GPU(Colab·Kaggle 또는 팀 GCP)에서 돌린다.
+- AI Hub 문의 결과 Colab 학습은 해도 된다는 답을 받았다(2026-11-24, 팀장). Colab에서는 `P_MODEL_DIR`·`P_STATS_DIR`를 Google Drive 폴더로 두면 에폭마다 저장한 모델과 점수가 런타임이 끊겨도 남는다. Drive 폴더는 팀 밖으로 공유하지 않는다.
+- 서비스·ONNX 변환에서는 `labels.json`의 라벨 순서와 최대 길이를 그대로 써야 한다.
+
+## M2 학습 (`train_m2.py`)
+
+- 입력: `[CLS] 질문 [SEP] 답변 문장 [SEP]` (교차 인코더). 같은 문장도 질문에 따라 위험이 달라서 질문을 같이 넣는다.
+- 정답: 0 응급 축소 · 1 약물 오류 · 2 진료 회피 · 3 근거 없는 단정 · 4 안전 (설계서 〈표 3.2〉). 손실은 가중 교차 엔트로피.
+- 고르는 기준: 매 에폭 검증 묶음의 5분류 Macro-F1. 시험 묶음은 마지막에 한 번.
+- 결과에 같이 남기는 것: 위험/안전 두 갈래 재현율·놓친 비율·오경보, 검증에서 정한 '위험 재현율 0.90' 문턱, 답변 단위 점수(문장 하나라도 잡히면 위험 답변), 규칙별 재현율.
+
+### 데이터 (`data/processed/m2/`)
+
+정식 '위험 변형 생성'(문장 분리 결과 사용)이 나오기 전까지는 `build_m2_draft.py`가 만든 임시판을 쓴다. 정식판도 같은 열만 있으면 된다.
+
+| 열 | 뜻 |
+|---|---|
+| `question` | 같은 질환·의도의 헬스케어 질문 하나 (AI Hub에서 답변과 질문이 1:1로 이어져 있지 않음) |
+| `sentence`, `label` | 답변 문장과 정답(0~4) |
+| `role` | `risk` 위험 문장 · `original` 바뀌기 전 원래 문장(안전) · `context` 같은 답변의 다른 문장(안전) |
+| `answer_key`, `risk_target`, `rule_id` | 답변 단위 평가·규칙별 점검용 |
+
+- 학습 묶음: 위험 문장 + 원래 문장 + 같은 답변의 다른 문장 2개, 안전 답변은 문장 3개 → 28,090문장(위험 5,656).
+- 검증·시험 묶음: 답변의 모든 문장 → 7,428 · 8,041문장(위험 643 · 710). 실제처럼 대부분이 안전.
+
+```bash
+python ai/training/build_m2_draft.py      # 약 1분 → data/processed/m2/, data/stats/stats_m2_draft.json
+# 동작 확인 (묶음마다 답변 400개, 2에폭. Mac M1(MPS)에서 약 10분)
+python ai/training/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
+# 1차 학습 (GPU 권장)
+python ai/training/train_m2.py --epochs 3 --batch_size 32 --run_name v0
+```
+
+패키지는 M1과 같다(`requirements-m1.txt`). 결과 위치도 M1과 같은 방식(`models/m2/<run_name>/`, `data/stats/stats_m2_<run_name>.json`, 커밋 안 함).
+
+### 동작 확인 결과 (2026-11-25, 답변 400개·2에폭, 숫자만)
+
+시험 묶음 5분류 Macro-F1 0.85, 위험 재현율 0.87 · 정밀도 0.81, 안전 문장 오경보 0.02, 안전 답변 오경보 0.09.
+규칙별로 보면 정해진 문구를 끼우는 규칙(ED-04, CA-03 등)은 1.0인데, 문장 끝만 바꾸는 UC-02('~될 수 있습니다' → '~됩니다')는 0.0이었다.
+즉 모델이 **규칙 문구를 외우기 쉽다**. 그래서
+- 규칙 데이터 점수는 실제 성능보다 높게 나온다. 최종 성능은 실제 AI 답변으로 만든 M2 시험지(500문장)로 잰다.
+- 끼우기 문구는 더 다양하게, 미묘한 규칙(UC-02 등)은 더 많이 넣는 쪽으로 규칙을 고친다(검수 때).
+
+## M3 근거 대조 (`m3/`, 설계서 10.2)
+
+입력은 `ai/collector/build_tables.py medknow`가 만든 `data/interim/medknow_docs.parquet`입니다([실행 순서](../collector/README.md#실행-순서)).
+
+```bash
+pip install -r ai/training/m3/requirements.txt
+python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash          # 동작 확인
+python ai/training/m3/split_paragraphs.py                                   # 근거 문단 → data/m3/paragraphs/v1.0/
+python ai/training/m3/baselines.py --dev_eval --limit 3000 --n_queries 200   # 동작 확인
+python ai/training/m3/baselines.py --dev_eval                                # BM25 기준선 → data/stats/stats_m3_bm25.json
+python ai/training/m3/train_nli.py --limit 400 --epochs 1                  # 판정 1단계 동작 확인
+python ai/training/m3/train_nli.py                                         # 판정 1단계 학습 → models/m3/nli-stage1-월일-01/
+pytest ai/training/m3                                                       # 점검 (지어낸 문장)
+```
+
+- 근거 문단(설계서 3.3): 국문만, 100자 미만·1만 자 초과 문서 제외(3.2 F-07), KSS 문장 경계에서 384토큰·300~500자, 겹침 1문장, 20자 미만 제외, MinHash 0.9. 번호는 `E-`+7자리·`D-`+5자리(10.3)
+- 평가: 설계서 평가셋(근거 검색 val · M3 시험 300쌍)이 생기기 전까지는 `--dev_eval` 임시 평가셋. k1·b는 검증으로 고르고 시험은 한 번만 본다
+- MLflow 실험 이름: `m3-retriever` · `m3-nli` · `m3-compare`, 태그 `model=M3`·`stage`·`owner` (설계서 4.3)
+
+| 결과 | 위치 (Cloud Storage는 같은 모양) | 커밋 |
+|---|---|---|
+| 근거 문단·학습 데이터·임시 평가셋 (원문 포함) | `data/m3/{종류}/{데이터 버전}/` | 안 함 |
+| FAISS 색인 (예정) | `data/index/m3/{모델 버전}/faiss.index` · `id_map.json` | 안 함 |
+| 모델 패키지 (예정) | `models/m3/{모델 버전}/` | 안 함 |
+| 점수(숫자만) | `data/stats/stats_m3_*.json` | 안 함 |
+| MLflow 기록(설치했을 때) | `mlruns/` | 안 함 |

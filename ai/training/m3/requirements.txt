@@ -1,0 +1,19 @@
+# M3 근거 대조 (split_paragraphs.py · baselines.py …). Python 3.10 이상.
+# M1(requirements-m1.txt) · ai/collector와 겹치는 패키지는 같은 버전으로 맞춘다(추론 워커가 한 환경에서 돌기 때문).
+# torch: 팀 기준은 2.9.1. 로컬 GPU(CUDA 13.0)에서는 2.14.1+cu130으로도 동작을 확인했다.
+#        Colab처럼 torch가 이미 깔린 곳에서는 torch 줄을 빼고 설치해도 된다.
+torch==2.9.1
+transformers==4.57.1
+huggingface_hub==0.36.2
+pandas==2.3.3
+pyarrow==21.0.0
+numpy==2.0.2
+scikit-learn==1.7.2
+# M3 전용 (transformers 4.57.1과 맞는 버전)
+kiwipiepy==0.25.1              # BM25 형태소 (문장 분리 대체용)
+kss==6.0.6                     # 문장 분리 (설계서 3.3)
+sentence-transformers==5.7.0   # 바이인코더 검색
+faiss-cpu==1.16.0              # 근거 색인
+datasets==4.8.5                # KLUE-NLI
+# 선택: 설치하면 mlruns/에 파라미터·지표가 기록된다
+# mlflow
