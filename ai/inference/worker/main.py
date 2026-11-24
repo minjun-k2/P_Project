@@ -22,7 +22,7 @@ class Worker:
     def __init__(self, cfg: Config, client: Optional[ApiClient] = None, engine=None):
         self.cfg = cfg
         self.client = client or ApiClient(cfg)
-        self.engine = engine or engines.load(cfg.engine)
+        self.engine = engine or engines.load(cfg.engine, cfg)
         self._stop = False
         self.done = 0
 
@@ -107,7 +107,16 @@ def main() -> None:
     logs.setup(cfg.log_dir, cfg.log_level)
     if not cfg.token:
         logs.warn("WORKER_TOKEN이 비어 있음 - 서버가 401을 돌려줄 수 있음", 701)
-    w = Worker(cfg)
+    try:
+        w = Worker(cfg)
+    except Exception as e:
+        # 모델을 못 읽으면 작업을 가져가지 않고 멈춘다. 서버는 2초 뒤 응급 단어 규칙만으로 진행(710)하고
+        # 답변은 '검사 대기'로 둔다 — 잘못된 엔진으로 '안전'을 내는 것보다 낫다
+        code = getattr(e, "code", 704)
+        logs.error(f"엔진 시작 실패 - {e}", code, engine=cfg.engine)
+        raise SystemExit(1)
+    logs.info("엔진 준비", engine=w.engine.name,
+              **({"m1": getattr(w.engine, "meta", {}).get("build_key")} if hasattr(w.engine, "meta") else {}))
     signal.signal(signal.SIGINT, w.stop)
     signal.signal(signal.SIGTERM, w.stop)
     w.run()

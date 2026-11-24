@@ -27,6 +27,8 @@ class Config:
     max_sentences: int = 20                           # 답변 검사 문장 수 상한 (706)
     log_dir: str = ""                                 # 비우면 파일 로그 없이 화면에만
     log_level: str = "INFO"
+    m1_dir: str = ""                                  # baseline: M1 기준선 폴더 (meta.json·*.joblib)
+    m2_keywords: str = ""                             # baseline: M2 금지어 목록 JSON (비우면 모든 문장 안전)
 
     @classmethod
     def from_env(cls, env_file: str | None = None) -> "Config":
@@ -49,4 +51,6 @@ class Config:
         c.max_backoff = float(e("WORKER_MAX_BACKOFF", c.max_backoff))
         c.log_dir = e("WORKER_LOG_DIR", c.log_dir)
         c.log_level = e("WORKER_LOG_LEVEL", c.log_level)
+        c.m1_dir = e("WORKER_M1_DIR", c.m1_dir)
+        c.m2_keywords = e("WORKER_M2_KEYWORDS", c.m2_keywords)
         return c
