@@ -5,12 +5,12 @@
 API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **롱 폴링**으로 가져가 판정하고 결과를 올린다.
 워커는 포트를 열지 않는다. Docker 없이 venv로 실행해서 GCP VM과 학과 서버에서 같은 코드로 돈다.
 
-지금은 **v0.3 뼈대**다. 모델 없이 정해진 값을 돌려주는 가짜 엔진(`fake`)으로 앱 → API 서버 → 워커 연결과 형식을 확인한다.
+지금은 **v0.5 기준선**까지 있다. `fake`는 연결·형식 확인용, `baseline`은 M1 기준선 모델과 Kiwi 문장 나누기로 실제 판정을 한다.
 
 | 단계 | 엔진 | 내용 |
 |---|---|---|
 | v0.3 (11/26) | `fake` | TRIAGE는 항상 일반·내과, ANSWER는 모든 문장 안전. 답변에 `[TEST_RISK]`가 있으면 첫 문장을 약물 오류로 |
-| v0.5 (11/29) | `baseline` | M1 TF-IDF, M2 금지어 목록, M3 BM25 기준선 (다음 작업) |
+| v0.5 (11/29) | `baseline` | M1 TF-IDF 기준선(응급도·진료과 상위 3개, 1건 1~4ms), Kiwi 문장 나누기, M2 금지어 목록(파일이 있으면). M3 BM25는 임경섭 결과가 나오면 붙임 |
 | v0.8 (12/6) | `onnx` | 미세조정 M1·M2·M3 int8 ONNX + FAISS (다음 작업) |
 
 ## 파일
@@ -19,11 +19,12 @@ API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **�
 |---|---|
 | `worker/main.py` | 가져가기 → 판정 → 올리기 반복. 연결이 끊기면 1·2·4…초(최대 30초) 간격으로 다시 시도(708), 멈춤 신호에는 처리 중인 작업을 끝내고 멈춤 |
 | `worker/client.py` | 내부 API 호출. 204 = 작업 없음, 401 = 키 오류(701), 409 + 711 = 이미 끝난 작업(결과 버림), 업로드 3회 실패(709) |
-| `worker/engines/` | 판정 엔진. 워커 본체는 `triage()`·`check_answer()`만 부른다 |
+| `worker/engines/` | 판정 엔진. 워커 본체는 `triage()`·`check_answer()`만 부른다. `baseline.py`는 모델 폴더의 `meta.json` 해시(703)·scikit-learn 버전(704)을 확인하고 읽는다 |
 | `worker/sentences.py` | 답변 문장 나누기. 위치(start·end)는 **UTF-16 단위**(API 서버 Java·앱 React Native와 같은 기준) |
 | `worker/logs.py` | 설계서 8.3절 형식 로그 `날짜.시각 [레벨] 코드 : 메시지 key=value`. **질문·답변 원문은 남기지 않는다** |
 | `dev/mock_server.py` | 시험용 가짜 API 서버(표준 라이브러리만). 롱 폴링·TRIAGE 먼저·임대 30초·3회 실패·711·결과 형식 검사까지 흉내 낸다 |
 | `tests/test_worker.py` | 시험 11개 (문장 위치, 가짜 엔진, 가짜 서버와 끝까지, 키 오류, 임대 만료, 서버 없음) |
+| `tests/test_baseline.py` | 시험 7개 (작은 M1 모델을 그 자리에서 만들어 판정 형식·해시 703·버전 704·금지어 목록·Kiwi 위치 확인) |
 
 ## 실행
 
@@ -35,7 +36,13 @@ pip install -r requirements.txt
 # 저장소 루트 .env (없으면 .env.example 복사)
 #   BACKEND_URL=http://localhost:8080   WORKER_TOKEN=<워커용 내부 키>
 python -m worker
+
+# v0.5 기준선으로 (먼저 python ai/training/export_m1_baseline.py)
+WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m worker
 ```
+
+모델 폴더를 못 읽으면(파일 없음 702, 해시 다름 703, 버전 다름·읽기 실패 704) 워커는 작업을 가져가지 않고 멈춘다.
+그동안 서버는 2초 뒤 응급 단어 규칙만으로 119 안내를 하고(710), 답변은 '검사 대기'로 둔다. 잘못된 엔진으로 '안전'을 내지 않기 위해서다.
 
 | 환경 변수 | 기본값 | 설명 |
 |---|---|---|
@@ -44,6 +51,8 @@ python -m worker
 | `WORKER_ID` | `worker-local` | 로그·작업 임대에 남는 워커 이름 |
 | `WORKER_TYPES` | `TRIAGE,ANSWER` | 가져갈 작업 종류 |
 | `WORKER_ENGINE` | `fake` | 판정 엔진 |
+| `WORKER_M1_DIR` | (없음) | baseline: `ai/training/export_m1_baseline.py`가 만든 폴더 (`data/models/m1/<날짜-순번>/`) |
+| `WORKER_M2_KEYWORDS` | (비움 = 모든 문장 안전) | baseline: M2 금지어 목록 JSON `{"version_id": 0, "rules": [{"id", "risk_type", "patterns": [정규식…]}]}` |
 | `WORKER_LOG_DIR` | (비움 = 화면만) | 운영 VM은 `/var/log/guardrail` (guardrail-worker.log 30일, guardrail-worker-error.log 90일) |
 
 ### API 서버 없이 시험하기

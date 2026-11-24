@@ -4,4 +4,4 @@
 Docker 없이 venv로 실행해 GCP VM과 학과 서버에서 같은 코드로 돈다.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.5.0"

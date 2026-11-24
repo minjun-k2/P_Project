@@ -8,6 +8,7 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 |---|---|---|
 | `baseline_m1.py` | M1 기준선: 응급 단어 규칙, TF-IDF + 로지스틱 회귀 | [M1기준선_설명.md](M1기준선_설명.md) |
 | `check_region_leak.py` | 119 신고 글만으로 지역을 맞혀 보고, 지역 단서가 남았는지 검사 | [M1기준선_설명.md](M1기준선_설명.md) |
+| `export_m1_baseline.py` | M1 기준선을 학습해 추론 워커가 읽는 파일로 저장 (v0.5 워커용, 시험 묶음은 안 봄) | `ai/inference/README.md` |
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
 | `build_m2_draft.py` | M2 학습 데이터 임시판: 골라 둔 정상 답변에 위험 변형 규칙 적용 | 아래 'M2 학습' |
 | `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+답변 문장), 5분류 | 아래 'M2 학습' |
@@ -22,6 +23,7 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 pip install scikit-learn==1.5.2   # + ai/collector의 pandas · pyarrow · numpy
 python ai/training/baseline_m1.py         # 약 3분 → data/stats/stats_m1_baseline.json
 python ai/training/check_region_leak.py   # 약 1분 → data/stats/stats_region_leak.json
+python ai/training/export_m1_baseline.py   # 약 2분 → data/models/m1/<날짜-순번>/ (워커 baseline 엔진용)
 ```
 
 ## M1 학습 (`train_m1.py`)
