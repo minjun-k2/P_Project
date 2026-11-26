@@ -1,17 +1,20 @@
-"""M3 근거 대조 공통: 경로 · 이름 규칙 · 로그 · 파일 저장 · MLflow · 검색 지표.
+"""M3 폴더(임경섭) 공통: 경로 · 이름 규칙 · 로그 · 파일 저장 · MLflow · 검색 지표.
 
-M3 스크립트(split_paragraphs.py, baselines.py …)가 같이 쓰는 것만 둔다.
-이름 규칙은 설계서 10.3(M3 명칭표준안), 경로는 설계서 〈표 3.12〉·〈표 10.10〉을 따른다.
+멘토링 반영 변경 안내(2026-11-26)로 M3 모델은 M2 안으로 합쳐졌고, 이 폴더는 근거 쪽을 맡는다:
+심뇌혈관 근거 문서 · BM25 근거 검색 · M2 근거 입력과 근거 일치 보조 라벨 · GPT / GPT + RAG 비교.
+이름 규칙은 설계서 10.3, 경로는 설계서 〈표 3.12〉·〈표 10.10〉 모양을 따른다.
 
-경로: Cloud Storage(gs://{버킷}/ 아래)와 같은 모양을 로컬 data/ 아래에 둔다. data/ · models/ 는 .gitignore로 커밋되지 않는다.
-  data/m3/paragraphs/{데이터 버전}/   근거 문단 (서비스 DB 근거 문서 테이블 원본)
-  data/m3/retrieval/{데이터 버전}/    근거 검색 학습 (train.parquet, val.parquet)
-  data/m3/pairs/{데이터 버전}/        근거 대조 쌍 (train.parquet, val.parquet)
-  data/m3/test/m3_test.parquet        M3 시험 300쌍 (버전 고정, 수정 금지)
-  data/index/m3/{모델 버전}/           FAISS 색인 (faiss.index, id_map.json)
-  models/m3/{모델 버전}/               모델 패키지
+경로: Cloud Storage(gs://{버킷}/ 아래)와 같은 모양을 로컬 data/ 아래에 둔다. data/ 는 .gitignore로 커밋되지 않는다.
+  data/m3/paragraphs/{데이터 버전}/   의학지식 근거 문단 (split_paragraphs.py)
+  data/m3/sentences/{데이터 버전}/    의료진 답변 주장 문장 (select_claims.py, S- 번호)
+  data/m3/evidence/{데이터 버전}/     심뇌혈관 근거 문서 (build_evidence.py, E- 번호)
+  data/m3/dev_eval/{데이터 버전}/     BM25 설정 고르기용 개발 평가셋 (baselines.py)
+  data/index/m3/evidence-{버전}/      BM25 근거 색인 (search_evidence.py, 근거 원문 · 파일 해시 포함)
+  data/processed/m2_evidence/         M2 근거 입력 · 보조 라벨 (m2_evidence.py)
+  data/compare/{실행일}/               GPT 비교 결과 (compare_gpt.py)
   data/stats/stats_m3_*.json          숫자만 담은 결과
-다른 곳에 두려면 환경 변수 P_DATA_DIR · P_STATS_DIR · P_MODEL_DIR 로 바꾼다(ai/collector · M1과 같은 규칙).
+다른 곳에 두려면 환경 변수 P_DATA_DIR · P_STATS_DIR 로 바꾼다(ai/collector · M1과 같은 규칙).
+동작 확인(--smoke · --limit) 결과는 '{버전}-smoke' 폴더(예: data/m3/sentences/v1.0-smoke/)에 따로 둔다. 실제 결과를 덮어쓰지 않게.
 """
 from __future__ import annotations
 
@@ -19,12 +22,13 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -32,27 +36,41 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]  # ai/training/m3/common.py → 저장소 루트
 DATA_DIR = Path(os.environ.get("P_DATA_DIR", REPO / "data"))
 STATS_DIR = Path(os.environ.get("P_STATS_DIR", DATA_DIR / "stats"))
-MODEL_DIR = Path(os.environ.get("P_MODEL_DIR", REPO / "models" / "m3"))
 MEDKNOW_DOCS = DATA_DIR / "interim" / "medknow_docs.parquet"  # ai/collector/build_tables.py medknow 결과
 M3_DATA = DATA_DIR / "m3"
 INDEX_DIR = DATA_DIR / "index" / "m3"
 DATA_VERSION = "v1.0"
+SMOKE_SUFFIX = "-smoke"
 
 
 def data_path(kind: str, version: str = DATA_VERSION) -> Path:
-    """data/m3/{종류}/{데이터 버전}/  (설계서 〈표 10.10〉, 버전은 'v주.부')"""
-    if not (version.startswith("v") and version[1:].replace(".", "", 1).isdigit()):
+    """data/m3/{종류}/{데이터 버전}/  (설계서 〈표 10.10〉, 버전은 'v주.부'. 동작 확인은 'v주.부-smoke')"""
+    base = version.removesuffix(SMOKE_SUFFIX)
+    if not (base.startswith("v") and base[1:].replace(".", "", 1).isdigit()):
         raise ValueError(f"데이터 버전은 'v주.부' 형식이어야 합니다: {version}")
     return M3_DATA / kind / version
 
 
-# ---------------------------------------------------------------- 라벨 · 길이 · 목표 (설계서 3.3, 4.3, 10.3)
-VERDICTS = ("맞음", "다름", "근거 없음")  # 학습 데이터·모델 출력은 0·1·2, API·DB·화면은 한글 이름(〈표 10.9〉)
+def output_version(version: str, smoke: bool) -> str:
+    """결과를 저장할 버전 폴더 이름. 동작 확인이면 '-smoke'를 붙여 실제 결과와 따로 둔다."""
+    return version + SMOKE_SUFFIX if smoke else version
+
+
+def input_file(kind: str, filename: str, version: str = DATA_VERSION, smoke: bool = False) -> Path:
+    """입력 파일 위치. 실제 결과를 먼저 쓰고, 동작 확인인데 실제 결과가 없으면 동작 확인 결과를 쓴다(읽기만 함)."""
+    real = data_path(kind, version) / filename
+    if real.exists() or not smoke:
+        return real
+    return data_path(kind, output_version(version, True)) / filename
+
+
+# ---------------------------------------------------------------- 라벨 · 길이 (변경 안내, 설계서 3.3 · 10.3)
+VERDICTS = ("맞음", "다름", "근거 없음")  # M2 근거 일치 보조 출력. 학습 데이터는 0·1·2, API는 SUPPORT·CONTRADICT·NOT_FOUND
 LABEL_SUPPORTED, LABEL_CONTRADICTED, LABEL_NO_EVIDENCE = 0, 1, 2
-MAX_CLAIM_TOKENS = 128
-MAX_EVIDENCE_TOKENS = 384
-TOP_K = 5
-TARGETS = {"recall_at_5": 0.85, "verdict_accuracy": 0.80}  # 확장 1 (필수: BM25 · KLUE-NLI 그대로보다 높게)
+MAX_CLAIM_TOKENS = 128       # 답변 문장 (M2 입력에서 문장 자리)
+MAX_PARAGRAPH_TOKENS = 384   # 의학지식 근거 문단 v1.0 (split_paragraphs.py)
+MAX_EVIDENCE_TOKENS = 100    # 근거 하나 (변경 안내: KLUE-RoBERTa 512토큰 안에 근거 3개)
+TOP_K = 3                    # 문장마다 근거 1~3개
 
 
 # ---------------------------------------------------------------- 식별자 (설계서 10.3 〈표 10.8〉)
@@ -77,30 +95,55 @@ def query_id(n: int) -> str:
     return _fmt("Q", n, 6)
 
 
-def pair_id(n: int) -> str:
-    """문장 쌍 번호 "P-" + 6자리"""
-    return _fmt("P", n, 6)
-
-
 def sentence_id(n: int) -> str:
     """원문 문장 번호 "S-" + 6자리"""
     return _fmt("S", n, 6)
 
 
-# ---------------------------------------------------------------- 재현성
-def set_seed(seed: int) -> None:
-    """random · numpy · (설치돼 있으면) torch 난수 시드를 함께 고정한다 (설계서 4.3: 시드 42 고정)."""
-    import random
-
-    random.seed(seed)
-    np.random.seed(seed)
+# ---------------------------------------------------------------- 진행 표시
+def progress(iterable=None, total: int | None = None, desc: str = "", unit: str = "개", **kwargs):
+    """진행 막대(%, 처리 개수, 속도, 남은 시간). 모든 M3 스크립트가 같은 모양으로 쓴다.
+    tqdm이 없으면 그대로 돌려준다(진행 표시만 빠지고 동작은 같다)."""
     try:
-        import torch
+        from tqdm.auto import tqdm
     except ImportError:
-        return
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+        return iterable if iterable is not None else _NoBar()
+    return tqdm(iterable, total=total, desc=desc, unit=unit, mininterval=1.0, dynamic_ncols=True,
+                file=sys.stderr, **kwargs)
+
+
+class _NoBar:
+    """tqdm이 없을 때 쓰는 빈 막대 (update · set_postfix · close 호출을 무시)."""
+
+    def update(self, *_, **__):
+        pass
+
+    def set_postfix(self, *_, **__):
+        pass
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+# ---------------------------------------------------------------- 형태소 분석기 (Kiwi)
+def make_kiwi(workers: int = 0):
+    """Kiwi 형태소 분석기. workers: 0 = 모든 코어, 1 = 단일 스레드, n = n개 스레드.
+    kiwipiepy 0.21부터 num_workers=0의 뜻이 '단일 스레드'로 바뀌어서, 0은 -1(모든 코어)로 바꿔 넘긴다."""
+    from kiwipiepy import Kiwi
+
+    return Kiwi(num_workers=-1 if workers <= 0 else workers)
+
+
+def kiwi_batch(method: Callable, texts: list[str], workers: int) -> Iterator:
+    """Kiwi 메서드(tokenize · split_into_sents)를 여러 문장에 순서대로 적용한다.
+    여러 스레드면 목록을 한 번에 넘기고(빠름), 단일 스레드면 일괄 처리가 안 되므로 한 문장씩 넘긴다."""
+    return method(texts) if workers != 1 else (method(t) for t in texts)
 
 
 # ---------------------------------------------------------------- 로그
@@ -142,7 +185,7 @@ def write_parquet(df, path: Path) -> Path:
 
 
 # ---------------------------------------------------------------- MLflow (설계서 4.3 '7.')
-EXPERIMENTS = {"retriever": "m3-retriever", "nli": "m3-nli", "compare": "m3-compare"}
+EXPERIMENTS = {"retriever": "m3-retriever", "compare": "m3-compare"}   # BM25 근거 검색 기준선 · GPT 비교
 STAGES = ("탐색", "최종", "재학습")
 
 
@@ -199,7 +242,7 @@ def mlflow_run(target: str, name: str, params: dict[str, Any], stage: str = "탐
         log.warning("MLflow 기록을 건너뜁니다 (%s: %s). 결과는 data/stats/ json에 남습니다.", type(e).__name__, e)
         try:
             mlflow.end_run()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110 - 기록 정리 실패는 무시
             pass
         yield None
         return

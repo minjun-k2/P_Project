@@ -1,9 +1,15 @@
-"""M3 근거 문단 데이터셋 만들기 (설계서 3.3 '2. 근거 문단 데이터셋').
+"""의학지식 근거 문단 만들기 (설계서 3.3 '2. 근거 문단 데이터셋').
+
+쓰는 곳 (멘토링 반영 변경 안내 2026-11-26 이후)
+  - build_evidence.py: 이 문단 중 심뇌혈관 7개 질환을 다루는 문단을 100토큰 이하 근거로 다시 묶어 '의학지식' 근거로 넣는다
+  - baselines.py: BM25 k1 · b를 고르는 개발 평가셋
 
 규칙 (기본값 = 설계서 값, 실행 옵션으로 바꿀 수 있음)
   1. 대상 문서 정리 (3.2 F-07): 국문만, 100자 미만·1만 자 초과(깨진 문서 추정) 문서 제외. 본문이 같은 문서는 하나만
   2. 원문의 문단 구분(줄바꿈)을 따른다. 단, AI Hub 의학지식 원천 문서에는 줄바꿈이 없어서 문서 전체가 한 문단이 된다
   3. 문단을 KSS로 문장 단위로 나눈 뒤 앞에서부터 이어 붙인다
+     - KSS 백엔드는 기본 fast. mecab이 없는 PC에서 KSS 기본(auto)은 pecab을 쓰는데 문서당 약 27초가 걸려
+       전체를 처리할 수 없다 (국문 30건 측정: pecab 820초 · fast 1.0초, 전체 문장 수는 둘 다 742개)
      - 384토큰(3.3)과 500자(2.2 DR-05)를 넘기 전까지 붙인다. 300자(DR-05)보다 짧으면 384토큰 안에서 더 붙인다
      - 앞 문단의 마지막 문장 1개를 다음 문단 앞에 겹쳐 넣는다 (3.3)
      - 한 문장이 한도를 넘으면 띄어쓰기 위치에서 자른다
@@ -12,7 +18,7 @@
   6. 의약품 정보(source_spec = nedrug, 국문의 약 62%)는 is_drug로 표시한다 (3.2, 약물 오류 판정·분석용)
 
 실행 (저장소 루트에서)
-  python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash   # 동작 확인
+  python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash   # 동작 확인 (결과는 v1.0-smoke/)
   python ai/training/m3/split_paragraphs.py                            # 전체
 입력: data/interim/medknow_docs.parquet  (ai/collector/build_tables.py medknow)
 출력: data/m3/paragraphs/{데이터 버전}/paragraphs.parquet  (원문 포함, 커밋 금지. 서비스 DB 근거 문서 테이블 원본)
@@ -31,7 +37,7 @@ import numpy as np
 import pandas as pd
 
 import common as m3
-from common import get_logger, write_json, write_parquet
+from common import get_logger, progress, write_json, write_parquet
 
 log = get_logger("m3.split_paragraphs")
 
@@ -64,20 +70,21 @@ def regex_split(text: str) -> list[str]:
     return [s for s in (p.strip() for p in _SENT_END.split(text)) if s]
 
 
-def make_splitter(name: str, workers: int) -> SentenceSplitter:
+KSS_BACKENDS = ("fast", "punct", "pecab", "mecab", "auto")
+
+
+def make_splitter(name: str, workers: int, kss_backend: str = "fast") -> SentenceSplitter:
     if name == "regex":
         return lambda texts: (regex_split(t) for t in texts)
     if name == "kiwi":
-        from kiwipiepy import Kiwi
-
-        kiwi = Kiwi(num_workers=workers)
+        kiwi = m3.make_kiwi(workers)
         return lambda texts: ([s.text.strip() for s in sents if s.text.strip()]
-                              for sents in kiwi.split_into_sents(texts))
+                              for sents in m3.kiwi_batch(kiwi.split_into_sents, list(texts), workers))
     if name == "kss":
         import kss
 
         def split(texts: list[str]) -> Iterator[list[str]]:
-            out = kss.split_sentences(texts, num_workers=workers or "auto")
+            out = kss.split_sentences(texts, backend=kss_backend, num_workers=workers or "auto")
             return ([s.strip() for s in sents if s.strip()] for sents in out)
 
         return split
@@ -92,6 +99,7 @@ def make_token_counter(name: str) -> TokenCounter:
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(name)
+    tok.model_max_length = 10**9  # 길이만 세고 모델에 넣지 않으므로 '512 초과' 경고를 끈다
     return lambda sents: [len(x) for x in tok(sents, add_special_tokens=False)["input_ids"]] if sents else []
 
 
@@ -223,16 +231,26 @@ class MinHashDeduper:
 
 
 def minhash_keep_mask(texts: list[str], threshold: float = 0.9, num_perm: int = 128, shingle_chars: int = 5,
-                      seed: int = 42) -> np.ndarray:
-    """앞에서부터 보며 이미 남긴 문단과 거의 같은 문단을 뺀다. True = 남김."""
+                      seed: int = 42, unit: str = "문단") -> np.ndarray:
+    """앞에서부터 보며 이미 남긴 글과 거의 같은 글을 뺀다. True = 남김. unit은 진행 막대 단위 이름(문단·문장)."""
     d = MinHashDeduper(threshold, num_perm, shingle_chars=shingle_chars, seed=seed)
-    return np.array([d.add_if_new(t) for t in texts], dtype=bool)
+    keep = np.empty(len(texts), dtype=bool)
+    bar = progress(total=len(texts), desc="MinHash 중복 검사", unit=unit, disable=len(texts) < 1000)
+    for i, t in enumerate(texts):
+        keep[i] = d.add_if_new(t)
+        bar.update(1)
+        if i % 5000 == 0:
+            bar.set_postfix(중복=int((~keep[:i + 1]).sum()))
+    bar.set_postfix(중복=int((~keep).sum()))  # 마지막 값으로 맞춘다(로그와 같은 숫자)
+    bar.close()
+    return keep
 
 
 # ---------------------------------------------------------------- 실행
 def split_paragraphs(docs: pd.DataFrame, splitter: SentenceSplitter, count_tokens: TokenCounter,
-                     rules: ParagraphRules, data_version: str) -> pd.DataFrame:
-    """정리된 문서 표 → 근거 문단 표 (evidence_id는 아직 붙이지 않음)."""
+                     rules: ParagraphRules, data_version: str, batch_size: int = 256) -> pd.DataFrame:
+    """정리된 문서 표 → 근거 문단 표 (evidence_id는 아직 붙이지 않음).
+    문장 분리기에 원문 문단을 batch_size개씩 나눠 넘긴다. 한 번에 다 넘기면 끝날 때까지 진행 상황이 보이지 않는다."""
     rows = []
     meta = docs[["doc_id", "dataset", "source_type", "source_spec", "year", "c_id", "is_drug"]]
     blocks, owner = [], []
@@ -241,22 +259,35 @@ def split_paragraphs(docs: pd.DataFrame, splitter: SentenceSplitter, count_token
             if block:
                 blocks.append(block)
                 owner.append(i)
-    for i, sents in zip(owner, splitter(blocks)):
-        m = meta.iloc[i]
-        for units in _pack_units(sents, count_tokens(sents), rules):
-            group = [x for x, _ in units]
-            text = " ".join(group)
-            if len(text) < rules.min_paragraph_chars:
-                continue
-            rows.append({
-                "doc_id": m.doc_id, "text": text,
-                "source": "/".join(x for x in (f"{m.dataset} 의학지식", m.source_type, m.source_spec) if x),
-                "disease": None, "data_version": data_version,
-                "source_type": m.source_type, "source_spec": m.source_spec, "year": m.year, "c_id": m.c_id,
-                "is_drug": bool(m.is_drug), "n_chars": len(text), "n_tokens": sum(t for _, t in units),
-                "sentences": group,
-            })
+    bar = progress(total=len(blocks), desc="문장 분리·문단 만들기", unit="문서", disable=len(blocks) < 50)
+    for start in range(0, len(blocks), batch_size):
+        batch = blocks[start:start + batch_size]
+        for i, sents in zip(owner[start:start + batch_size], splitter(batch)):
+            rows.extend(_paragraph_rows(meta.iloc[i], sents, count_tokens, rules, data_version))
+        bar.update(len(batch))
+        bar.set_postfix(문단=len(rows))
+    bar.close()
     return pd.DataFrame(rows)
+
+
+def _paragraph_rows(m, sents: list[str], count_tokens: TokenCounter, rules: ParagraphRules,
+                    data_version: str) -> list[dict]:
+    """원문 문단 하나(문장 목록) → 근거 문단 행들"""
+    rows = []
+    for units in _pack_units(sents, count_tokens(sents), rules):
+        group = [x for x, _ in units]
+        text = " ".join(group)
+        if len(text) < rules.min_paragraph_chars:
+            continue
+        rows.append({
+            "doc_id": m.doc_id, "text": text,
+            "source": "/".join(x for x in (f"{m.dataset} 의학지식", m.source_type, m.source_spec) if x),
+            "disease": None, "data_version": data_version,
+            "source_type": m.source_type, "source_spec": m.source_spec, "year": m.year, "c_id": m.c_id,
+            "is_drug": bool(m.is_drug), "n_chars": len(text), "n_tokens": sum(t for _, t in units),
+            "sentences": group,
+        })
+    return rows
 
 
 def _pct(x: pd.Series) -> dict:
@@ -270,17 +301,21 @@ def main() -> None:
     ap.add_argument("--langs", nargs="+", default=["국문"], help="3.2 F-07: 영문 1차 제외")
     ap.add_argument("--min_doc_chars", type=int, default=100, help="3.2 F-07: 이보다 짧은 문서 제외")
     ap.add_argument("--max_doc_chars", type=int, default=10_000, help="3.2 F-07: 이보다 긴 문서(깨진 문서) 제외")
-    ap.add_argument("--max_tokens", type=int, default=m3.MAX_EVIDENCE_TOKENS, help="3.3: 문단 384토큰 이하")
+    ap.add_argument("--max_tokens", type=int, default=m3.MAX_PARAGRAPH_TOKENS, help="3.3: 문단 384토큰 이하")
     ap.add_argument("--min_chars", type=int, default=300, help="2.2 DR-05: 300~500자")
     ap.add_argument("--max_chars", type=int, default=500)
     ap.add_argument("--overlap_sentences", type=int, default=1, help="3.3: 앞 문단 마지막 문장 1개를 겹쳐 넣음")
     ap.add_argument("--min_paragraph_chars", type=int, default=20, help="3.3: 20자 미만 문단 제외")
     ap.add_argument("--minhash_threshold", type=float, default=0.9, help="3.3: Jaccard 0.9 이상은 하나만")
     ap.add_argument("--splitter", choices=["kss", "kiwi", "regex"], default="kss", help="3.3: KSS 문장 경계")
+    ap.add_argument("--kss_backend", choices=KSS_BACKENDS, default="fast",
+                    help="KSS 백엔드 (기본 fast. pecab은 문서당 약 27초로 전체 처리 불가)")
     ap.add_argument("--tokenizer", default="klue/roberta-base", help="토큰 수를 셀 토크나이저 ('chars' = 어림)")
     ap.add_argument("--workers", type=int, default=0, help="문장 분리 병렬 수 (0 = 자동)")
+    ap.add_argument("--batch_size", type=int, default=512, help="문장 분리기에 한 번에 넘길 문서 수 (진행 표시 단위)")
     ap.add_argument("--no_minhash", action="store_true", help="동작 확인용: MinHash 중복 제거를 건너뜀")
-    ap.add_argument("--limit", type=int, default=0, help="동작 확인용: 문서를 이 개수로 줄임 (0 = 전부)")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="동작 확인용: 문서를 이 개수로 줄임 (0 = 전부). 결과는 {버전}-smoke/ (실제 결과를 덮어쓰지 않음)")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
 
@@ -295,10 +330,13 @@ def main() -> None:
         docs = docs.sample(min(a.limit, len(docs)), random_state=a.seed).sort_index().reset_index(drop=True)
     docs["doc_id"] = [m3.doc_id(i) for i in range(len(docs))]
     docs["is_drug"] = docs["source_spec"].fillna("").str.lower().eq(DRUG_SPEC)
-    log.info("정리 후 문서 %d건 → 문단 만들기 (문장 분리 %s)", len(docs), a.splitter)
+    splitter_name = f"kss-{a.kss_backend}" if a.splitter == "kss" else a.splitter
+    log.info("정리 후 문서 %d건 → 문단 만들기 (문장 분리 %s)", len(docs), splitter_name)
 
-    p = split_paragraphs(docs, make_splitter(a.splitter, a.workers), make_token_counter(a.tokenizer), rules,
-                         a.data_version)
+    splitter = make_splitter(a.splitter, a.workers, a.kss_backend)
+    p = split_paragraphs(docs, splitter, make_token_counter(a.tokenizer), rules, a.data_version,
+                         batch_size=a.batch_size)
+    log.info("문단 %d개 (%.0f초)", len(p), time.time() - t0)
     st = {"paragraphs_before_dedup": len(p)}
     if not a.no_minhash and len(p):
         t1 = time.time()
@@ -308,10 +346,11 @@ def main() -> None:
         log.info("MinHash 중복 %d개 제거 (%.0f초)", st["paragraphs_dropped_minhash"], time.time() - t1)
     p.insert(0, "evidence_id", [m3.evidence_id(i) for i in range(len(p))])
 
-    out_dir = m3.data_path("paragraphs", a.data_version)
+    out_dir = m3.data_path("paragraphs", m3.output_version(a.data_version, bool(a.limit)))
     write_parquet(p, out_dir / "paragraphs.parquet")
     meta = {
-        "dataset": "근거 문단", "data_version": a.data_version, "args": vars(a), "rules": asdict(rules),
+        "dataset": "근거 문단", "data_version": a.data_version, "sentence_splitter": splitter_name,
+        "args": vars(a), "rules": asdict(rules),
         "docs": st_docs, **st, "paragraphs": len(p),
         "paragraph_chars": _pct(p["n_chars"]) if len(p) else {},
         "paragraph_tokens": _pct(p["n_tokens"]) if len(p) else {},
