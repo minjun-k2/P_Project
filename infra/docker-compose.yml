@@ -1,0 +1,79 @@
+name: guardrail
+
+services:
+  db:
+    image: mariadb:10.11
+    container_name: guardrail-db
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: guardrail
+      MARIADB_USER: ${DB_USERNAME:?Set DB_USERNAME in the root .env}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the root .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in the root .env}
+    ports:
+      - "127.0.0.1:33308:3306"
+    volumes:
+      - guardrail-db-data:/var/lib/mysql
+    networks:
+      - guardrail-net
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=50
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    image: guardrail-backend:local
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: guardrail-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:mariadb://db:3306/guardrail
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in the root .env}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the root .env}
+    ports:
+      - "127.0.0.1:38080:8080"
+    networks:
+      - guardrail-net
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--max-time", "3", "http://127.0.0.1:8080/actuator/health"]
+      start_period: 60s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  guardrail-net:
+    name: guardrail-net
+    driver: bridge
+
+volumes:
+  guardrail-db-data:
+    name: guardrail-db-data
