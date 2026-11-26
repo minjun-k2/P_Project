@@ -1,0 +1,25 @@
+package kr.gachon.guardrail.common;
+
+public enum ApiError {
+    INPUT(400, 601, "입력 형식 오류"),
+    DUPLICATE_ID(409, 602, "아이디 중복"),
+    PASSWORD_RULE(400, 603, "비밀번호 규칙 위반"),
+    AGREEMENTS(400, 604, "필수 동의 누락"),
+    LOGIN(401, 605, "아이디 또는 비밀번호 불일치"),
+    LOCKED(423, 606, "로그인 5회 실패로 10분 잠금"),
+    TOKEN(401, 607, "토큰 없음·만료·위조"),
+    CURRENT_PASSWORD(400, 608, "현재 비밀번호 불일치"),
+    FORBIDDEN(403, 609, "다른 사람(다른 업체)의 자료 접근"),
+    INACTIVE(403, 617, "탈퇴·정지 계정"),
+    INTERNAL(500, 500, "서버 내부 오류");
+
+    public final int status;
+    public final int code;
+    public final String message;
+
+    ApiError(int status, int code, String message) {
+        this.status = status;
+        this.code = code;
+        this.message = message;
+    }
+}

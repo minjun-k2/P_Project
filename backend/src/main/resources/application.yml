@@ -1,6 +1,14 @@
 spring:
   application:
     name: guardrail-backend
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    deserialization:
+      fail-on-unknown-properties: true
+    mapper:
+      allow-coercion-of-scalars: false
+    parser:
+      strict-duplicate-detection: true
   datasource:
     url: ${DB_URL}
     username: ${DB_USERNAME}
@@ -14,6 +22,8 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+      naming:
+        physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
     open-in-view: false
   sql:
     init:
@@ -35,3 +45,7 @@ management:
     health:
       show-components: always
       show-details: never
+
+security:
+  jwt:
+    secret: ${JWT_SECRET}
