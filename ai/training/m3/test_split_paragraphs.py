@@ -20,18 +20,48 @@ COUNT = make_token_counter("chars")  # 2글자 = 1토큰
 
 def test_ids_follow_design_format():
     assert m3.evidence_id(81233) == "E-0081233" and m3.doc_id(412) == "D-00412"
-    assert m3.query_id(315) == "Q-000315" and m3.pair_id(1523) == "P-001523" and m3.sentence_id(871) == "S-000871"
+    assert m3.query_id(315) == "Q-000315" and m3.sentence_id(871) == "S-000871"
     with pytest.raises(ValueError):
         m3.doc_id(100_000)  # 5자리를 넘으면 오류
 
 
-def test_verdict_labels_follow_design():
-    assert m3.VERDICTS == ("맞음", "다름", "근거 없음")
+def test_smoke_results_go_to_separate_folder(tmp_path, monkeypatch):
+    """동작 확인 결과는 v1.0-smoke/ 에 저장해 실제 결과(v1.0/)를 덮어쓰지 않는다."""
+    assert m3.output_version("v1.0", smoke=True) == "v1.0-smoke" and m3.output_version("v1.0", False) == "v1.0"
+    assert m3.data_path("evidence", "v1.0-smoke").name == "v1.0-smoke"
+    with pytest.raises(ValueError):
+        m3.data_path("evidence", "1.0-smoke")
+    monkeypatch.setattr(m3, "M3_DATA", tmp_path)
+    assert m3.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0-smoke"  # 실제 결과 없음
+    (tmp_path / "sentences" / "v1.0").mkdir(parents=True)
+    (tmp_path / "sentences" / "v1.0" / "s.parquet").write_bytes(b"")
+    assert m3.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0"           # 실제 결과 우선
+
+
+def test_verdict_labels_and_token_limits():
+    assert m3.VERDICTS == ("맞음", "다름", "근거 없음")                       # M2 근거 일치 보조 출력
+    assert (m3.MAX_EVIDENCE_TOKENS, m3.MAX_PARAGRAPH_TOKENS, m3.TOP_K) == (100, 384, 3)   # 변경 안내
     assert (m3.LABEL_SUPPORTED, m3.LABEL_CONTRADICTED, m3.LABEL_NO_EVIDENCE) == (0, 1, 2)
 
 
 def test_regex_split():
     assert regex_split("첫 문장이다. 둘째 문장인가? 셋째!") == ["첫 문장이다.", "둘째 문장인가?", "셋째!"]
+
+
+def test_kss_backend_is_passed(monkeypatch):
+    """KSS 백엔드 옵션이 kss.split_sentences에 그대로 전달되는지 (가짜 kss 모듈로 확인)."""
+    calls = {}
+
+    def fake_split(texts, backend, num_workers):
+        calls.update(backend=backend, num_workers=num_workers)
+        return [[" 가. ", "", "나."] for _ in texts]
+
+    monkeypatch.setitem(sys.modules, "kss", type(sys)("kss"))
+    monkeypatch.setattr(sys.modules["kss"], "split_sentences", fake_split, raising=False)
+    assert list(make_splitter("kss", 0)(["x"])) == [["가.", "나."]]
+    assert calls == {"backend": "fast", "num_workers": "auto"}
+    list(make_splitter("kss", 2, "pecab")(["x"]))
+    assert calls == {"backend": "pecab", "num_workers": 2}
 
 
 @pytest.mark.parametrize("n_sents", [1, 5, 18, 40, 101])
