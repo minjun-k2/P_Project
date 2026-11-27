@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
-from baselines import SparseBM25, build_dev_eval, corpus_texts, simple_tokenize  # noqa: E402
+from baselines import SparseBM25, build_dev_eval, corpus_texts, make_tokenizer, simple_tokenize  # noqa: E402
 from common import gold_ranks_from_scores, retrieval_metrics  # noqa: E402
 
 DOCS = ["가상약 아르민은 하루 두 번 식후에 먹는다", "가상병 코르텐은 열과 기침이 나는 병이다",
@@ -80,3 +80,32 @@ def test_query_sentence_removed_only_from_gold():
         assert q not in texts[g[0]]
     untouched = set(p["evidence_id"]) - {g[0] for g in ev["gold_evidence_ids"]}
     assert all(texts[e] == p.set_index("evidence_id").loc[e, "text"] for e in untouched)
+
+
+class _FakeKiwi:
+    """kiwipiepy 0.21+처럼 동작하는 가짜: 단일 스레드에서 목록을 넘기면 오류."""
+    made: list = []
+
+    def __init__(self, num_workers):
+        self.num_workers = num_workers
+        _FakeKiwi.made.append(self)
+
+    def tokenize(self, text):
+        if isinstance(text, list):
+            if self.num_workers == 1:
+                raise Exception("`asyncAnalyze` doesn't work at single thread mode.")
+            return (self.tokenize(t) for t in text)
+        return [type("Tok", (), {"form": w, "tag": "NNG"})() for w in text.split()]
+
+
+def test_kiwi_workers_auto_and_single_thread(monkeypatch):
+    """--workers 0 은 모든 코어(-1)로, 1 은 한 문장씩 처리해 오류 없이 같은 결과를 낸다."""
+    fake = type(sys)("kiwipiepy")
+    fake.Kiwi = _FakeKiwi
+    monkeypatch.setitem(sys.modules, "kiwipiepy", fake)
+    texts = ["가상약 아르민", "코르텐 환자"] * 600  # 1,000개 이상이면 진행 막대도 켜진다
+    auto = make_tokenizer("kiwi", 0)(texts)
+    assert _FakeKiwi.made[-1].num_workers == -1
+    single = make_tokenizer("kiwi", 1)(texts)
+    assert _FakeKiwi.made[-1].num_workers == 1
+    assert auto == single and auto[0] == ["가상약", "아르민"]
