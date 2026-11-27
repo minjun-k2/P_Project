@@ -5,7 +5,7 @@ COPY gradlew gradle.properties settings.gradle build.gradle ./
 COPY gradle/ ./gradle/
 RUN chmod +x gradlew
 COPY src/ ./src/
-RUN ./gradlew --no-daemon --max-workers=1 bootJar
+RUN ./gradlew --no-daemon --max-workers=1 test bootJar
 
 FROM eclipse-temurin:17-jre-jammy
 

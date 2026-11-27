@@ -27,6 +27,7 @@ dependencies {
     runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.13.0'
     runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.13.0'
     runtimeOnly 'org.mariadb.jdbc:mariadb-java-client'
+    testImplementation 'org.junit.jupiter:junit-jupiter'
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -39,4 +40,11 @@ tasks.named('bootJar') {
 
 tasks.named('jar') {
     enabled = false
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    maxHeapSize = '128m'
+    maxParallelForks = 1
+    jvmArgs '-XX:ActiveProcessorCount=1', '-XX:MaxMetaspaceSize=128m', '-XX:+UseSerialGC'
 }

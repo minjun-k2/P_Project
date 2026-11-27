@@ -9,6 +9,7 @@ API 서버: Spring Boot **3.3.13**, Java **17**, Gradle Wrapper **8.14.3**, Mari
 호스트에 Java·Gradle을 설치하지 않고 Docker에서 빌드한다.
 이 VM에는 Buildx가 없어 현재 Docker Engine에서 지원하는 기존 빌더를 명령 단위로 사용한다.
 빌드 컨테이너는 768MiB·CPU 1코어, Gradle은 힙 256MiB·작업자 1개로 제한한다.
+이미지 빌드에서 전처리 단위 테스트 후 `bootJar`를 만든다. 테스트 JVM은 힙 128MiB·동시 실행 1개다.
 
 ```bash
 DOCKER_BUILDKIT=0 docker build \
@@ -113,3 +114,8 @@ python3 -B /home/hyungjin/P_Project/backend/tests/auth_integration.py
 위조/만료/용도, 동시 가입·재발급·로그인, 잠금, 비밀번호 변경, 탈퇴 FK·개인정보 정리를 검사한다.
 잠금 만료는 해당 임시 계정의 시각만 과거로 조정해 확인한다.
 종료 시 임시 데이터만 정리하고 24개 테이블의 기존 데이터 체크섬과 컬럼·FK 수를 비교한다.
+
+## 개인정보 마스킹·응급 규칙 전처리
+
+호출 방법, 임시 규칙의 범위·한계와 가상 입력 예시는 [전처리 설명](docs/preprocessing.md)을 참고한다.
+현재는 내부 서비스만 제공하며 상담 REST API·외부 LLM·AI 워커에는 연결하지 않는다.
