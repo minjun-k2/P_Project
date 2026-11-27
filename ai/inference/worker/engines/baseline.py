@@ -2,7 +2,8 @@
 
 - TRIAGE: M1 기준선(TF-IDF + 로지스틱 회귀, ai/training/export_m1_baseline.py가 만든 폴더). 확률은 보정 전.
   즉시 119 기준값은 meta.json의 thresholds.IMMEDIATE_119(검증셋 재현율 0.90 값), 없으면 0.5로 두고 경고
-- ANSWER: Kiwi 문장 나누기 + M2 금지어 목록(있으면, 맞으면 그 유형 0.9) / 근거(BM25)는 다음 단계
+- ANSWER: Kiwi 문장 나누기 + M2 금지어 목록(있으면, 맞으면 그 유형 0.9)
+  + BM25 근거(WORKER_INDEX_DIR가 있으면, 임경섭 ai/training/m3 색인. 근거 없음이면 NOT_FOUND, 판정은 v0.8)
   (진료과 모델은 읽기만 하고 결과에 내보내지 않는다. 진료과 안내는 확장 1)
 
 모델 폴더는 meta.json의 파일 해시와 scikit-learn 버전을 확인한 뒤 읽는다.
@@ -17,13 +18,7 @@ import re
 from typing import Dict, List, Optional
 
 from .. import logs
-from .base import DEFAULT_119_THRESHOLD, Engine, RISK_TYPES
-
-
-class ModelLoadError(Exception):
-    def __init__(self, code: int, msg: str):
-        super().__init__(msg)
-        self.code = code
+from .base import DEFAULT_119_THRESHOLD, Engine, ModelLoadError, RISK_TYPES  # noqa: F401 (ModelLoadError는 예전 import 경로 유지)
 
 
 def _sha256(path):
@@ -82,8 +77,15 @@ class BaselineEngine(Engine):
             thr = DEFAULT_119_THRESHOLD
         self.m1_threshold = float(thr)
         self.m2_rules, self.m2_version = self._load_keywords(cfg.m2_keywords)
+        self.evidence = None
+        if getattr(cfg, "index_dir", ""):
+            from ..evidence import EvidenceIndex
+            self.evidence = EvidenceIndex(cfg.index_dir)
+        else:
+            logs.warn("WORKER_INDEX_DIR가 비어 있음 - 근거 검색 없이 진행(근거 items=[])", 702)
         try:  # 시험 추론 (설계서: 로드 후 시험 추론이 실패하면 704)
             self.m1_probs("시험 문장입니다")
+            self.split("시험 답변입니다. 두 번째 문장입니다.")   # 문장 나누기(Kiwi)도 미리 켜 둔다(첫 요청 지연 방지)
             self.m2_scores("시험", ["시험 답변입니다.", "두 번째 문장입니다."], {"probs": {}, "alert": False})
         except Exception as e:
             raise ModelLoadError(704, f"시험 추론 실패: {type(e).__name__}")
@@ -119,8 +121,12 @@ class BaselineEngine(Engine):
         return {t: (1.0 if t == "SAFE" else 0.0) for t in RISK_TYPES}
 
     def m2_scores(self, question: str, sentences: List[str], emergency: Dict):
-        # 근거(BM25 검색·판정)는 아직 없음 → 빈 근거
-        return [(self._m2(s), {"verdict": None, "probs": None, "items": []}) for s in sentences]
+        if self.evidence is not None:
+            evs = self.evidence.lookup(sentences)
+        else:
+            evs = [{"verdict": None, "probs": None, "items": []} for _ in sentences]
+        return [(self._m2(s), ev) for s, ev in zip(sentences, evs)]
 
     def model_versions(self):
-        return {"triage": {"M1": self.m1_version}, "answer": {"M2": self.m2_version, "IDX": 0}}
+        idx = self.evidence.version_id if self.evidence is not None else 0
+        return {"triage": {"M1": self.m1_version}, "answer": {"M2": self.m2_version, "IDX": idx}}

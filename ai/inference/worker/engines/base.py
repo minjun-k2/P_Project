@@ -19,6 +19,14 @@ DEFAULT_119_THRESHOLD = 0.5
 DEFAULT_RISK_THRESHOLDS = {t: 0.5 for t in DANGER_TYPES}
 
 
+class ModelLoadError(Exception):
+    """모델·색인을 쓸 수 없음. code: 702 파일 없음 · 703 해시 다름 · 704 버전 다름·읽기 실패 (설계서 8.4)"""
+
+    def __init__(self, code: int, msg: str):
+        super().__init__(msg)
+        self.code = code
+
+
 class Engine:
     name = "base"
     m1_threshold: float = DEFAULT_119_THRESHOLD
