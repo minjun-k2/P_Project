@@ -3,22 +3,45 @@ package kr.gachon.guardrail.config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
+import kr.gachon.guardrail.auth.AccountService;
+import kr.gachon.guardrail.auth.JwtAuthenticationFilter;
+import kr.gachon.guardrail.common.ApiError;
+import kr.gachon.guardrail.common.ApiErrorWriter;
+import org.springframework.security.authorization.AuthorityAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationManagers;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 @Configuration
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, AccountService accounts, ApiErrorWriter errors) throws Exception {
         return http
+                // Tokens are sent only via Authorization headers, never cookies.
+                .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**")
                         .permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/users/login-id-availability").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/users", "/api/auth/tokens").permitAll()
+                        .requestMatchers(HttpMethod.PUT, "/api/auth/tokens").permitAll()
+                        .requestMatchers(HttpMethod.DELETE, "/api/auth/tokens", "/api/users/me").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/users/me").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/api/users/me", "/api/users/me/password").authenticated()
+                        // Role boundaries are declared, but these features remain disabled until implemented.
+                        .requestMatchers("/api/admin/**").access(AuthorizationManagers.allOf(
+                                AuthorityAuthorizationManager.hasRole("ADMIN"),
+                                (authentication, context) -> new AuthorizationDecision(false)))
+                        .requestMatchers("/api/company/**").access(AuthorizationManagers.allOf(
+                                AuthorityAuthorizationManager.hasRole("COMPANY"),
+                                (authentication, context) -> new AuthorizationDecision(false)))
                         .anyRequest().denyAll())
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
@@ -26,7 +49,14 @@ public class SecurityConfig {
                 .requestCache(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(exceptions -> exceptions
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.FORBIDDEN)))
+                        .authenticationEntryPoint((request, response, exception) -> errors.write(response, ApiError.TOKEN))
+                        .accessDeniedHandler((request, response, exception) -> errors.write(response, ApiError.FORBIDDEN)))
+                .addFilterBefore(new JwtAuthenticationFilter(accounts, errors), UsernamePasswordAuthenticationFilter.class)
                 .build();
+    }
+
+    @Bean
+    static PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
     }
 }

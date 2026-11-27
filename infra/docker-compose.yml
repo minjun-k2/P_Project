@@ -50,6 +50,7 @@ services:
       DB_URL: jdbc:mariadb://db:3306/guardrail
       DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in the root .env}
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the root .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the root .env}
     ports:
       - "127.0.0.1:38080:8080"
     networks:
