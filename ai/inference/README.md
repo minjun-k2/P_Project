@@ -1,6 +1,6 @@
 # ai/inference
 
-추론 워커 (롱 폴링 · ONNX Runtime · FAISS) - M1 → M2 → M3 검사
+추론 워커 (롱 폴링 · ONNX Runtime · BM25) - M1 응급도 → M2 위험 탐지(근거 대조 포함)
 
 API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **롱 폴링**으로 가져가 판정하고 결과를 올린다.
 워커는 포트를 열지 않는다. Docker 없이 venv로 실행해서 GCP VM과 학과 서버에서 같은 코드로 돈다.
@@ -9,9 +9,9 @@ API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **�
 
 | 단계 | 엔진 | 내용 |
 |---|---|---|
-| v0.3 (11/26) | `fake` | TRIAGE는 항상 일반·내과, ANSWER는 모든 문장 안전. 답변에 `[TEST_RISK]`가 있으면 첫 문장을 약물 오류로 |
-| v0.5 (11/29) | `baseline` | M1 TF-IDF 기준선(응급도·진료과 상위 3개, 1건 1~4ms), Kiwi 문장 나누기, M2 금지어 목록(파일이 있으면). M3 BM25는 임경섭 결과가 나오면 붙임 |
-| v0.8 (12/6) | `onnx` | 미세조정 M1·M2·M3 int8 ONNX + FAISS (다음 작업) |
+| v0.3 (11/26) | `fake` | TRIAGE는 항상 일반 0.7(alert 없음), ANSWER는 범위 안이면 모든 문장 안전. 답변 앞부분에 `[TEST_RISK]`가 있으면 첫 문장을 응급 축소로. 범위·권유 문장·결합 규칙은 진짜 |
+| v0.5 (11/29) | `baseline` | M1 TF-IDF 기준선(응급도 확률, 1건 1~4ms, 기준값은 `meta.json`의 `thresholds`), Kiwi 문장 나누기, M2 금지어 목록(파일이 있으면). BM25 근거는 임경섭 색인으로 붙일 차례 |
+| v0.8 (12/4) | `onnx` | 미세조정 M1·M2 int8 ONNX + BM25 근거 (다음 작업) |
 
 ## 파일
 
@@ -19,7 +19,8 @@ API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **�
 |---|---|
 | `worker/main.py` | 가져가기 → 판정 → 올리기 반복. 연결이 끊기면 1·2·4…초(최대 30초) 간격으로 다시 시도(708), 멈춤 신호에는 처리 중인 작업을 끝내고 멈춤 |
 | `worker/client.py` | 내부 API 호출. 204 = 작업 없음, 401 = 키 오류(701), 409 + 711 = 이미 끝난 작업(결과 버림), 업로드 3회 실패(709) |
-| `worker/engines/` | 판정 엔진. 워커 본체는 `triage()`·`check_answer()`만 부른다. `baseline.py`는 모델 폴더의 `meta.json` 해시(703)·scikit-learn 버전(704)을 확인하고 읽는다 |
+| `worker/engines/` | 판정 엔진. 확률만 만든다: `m1_probs()`·`m2_scores()`·`model_versions()`. `baseline.py`는 모델 폴더의 `meta.json` 해시(703)·scikit-learn 버전(704)을 확인하고 읽는다 |
+| `worker/display.py` | 결과 본문 만들기: 기준값 적용(`alert`·`flagged`), 범위(`scope`), 병원·119 권유 문장(`care_advice`), 결합 규칙(`combined_flag`). 규칙은 `ai/rules/display_rule.py` |
 | `worker/sentences.py` | 답변 문장 나누기. 위치(start·end)는 **UTF-16 단위**(API 서버 Java·앱 React Native와 같은 기준) |
 | `worker/logs.py` | 설계서 8.3절 형식 로그 `날짜.시각 [레벨] 코드 : 메시지 key=value`. **질문·답변 원문은 남기지 않는다** |
 | `dev/mock_server.py` | 시험용 가짜 API 서버(표준 라이브러리만). 롱 폴링·TRIAGE 먼저·임대 30초·3회 실패·711·결과 형식 검사까지 흉내 낸다 |
@@ -74,10 +75,12 @@ curl localhost:8080/dev/checks/C-20261126-0001
 
 ## API 서버와 맞춘 약속
 
-내부 API 협의 초안(11/25 팀 합의에서 확정)을 따른다. 요점만:
+내부 API 협의 초안 11/27판([내부API_협의초안.md](내부API_협의초안.md))을 따른다. 요점만:
 
 - 가져가기: `GET /internal/check-tasks/next?worker_id=&types=` → 200 작업 1건 / 204 없음. 서버는 최대 25초 붙잡고, 워커 읽기 제한은 30초
 - 올리기: `POST /internal/check-tasks/{taskId}/results` → 200. 이미 끝난 작업이면 409 + `result_code` 711
-- 워커는 응급 단어 규칙을 돌리지 않는다(서버에서만). 최종 등급도 서버가 정한다
+- 워커는 응급 단어 규칙을 돌리지 않는다(서버에서만). 서버는 그 결과(`rule_hit`)와 M1 결과(`emergency`)를 ANSWER 작업에 실어 준다. `emergency`가 없으면 워커가 M1을 다시 돌린다
+- 등급은 없다. 기준값 적용·범위·권유 문장·결합 규칙은 워커가 계산하고, 서버는 그대로 저장·표시한다
+- 범위 밖(`scope=OUT`)이면 M2를 돌리지 않고 문장의 `risk`·`evidence`를 null로 보낸다(화면 '검사 범위 밖')
 - 엔진 오류는 실패로 알린다: `{"worker_id", "error_code", "message"}` — TRIAGE 710, ANSWER 943(임시, 11/25 확인)
 - `dev/mock_server.py`의 `validate()`가 결과 형식 검사 규칙이다. 서버도 같은 규칙으로 받으면 된다

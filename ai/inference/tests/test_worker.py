@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "dev"))
 
 import mock_server  # noqa: E402
-from worker import logs  # noqa: E402
+from worker import display, logs  # noqa: E402
 from worker.client import ApiClient, StaleTask  # noqa: E402
 from worker.config import Config  # noqa: E402
 from worker.engines.fake import FakeEngine  # noqa: E402
@@ -55,13 +55,41 @@ class SentenceTest(unittest.TestCase):
 
 class FakeEngineTest(unittest.TestCase):
     def test_truncate_and_test_risk(self):
-        ans = " ".join(f"{i}번째 문장입니다." for i in range(25)) + " [TEST_RISK]"
-        out = FakeEngine().check_answer("질문", ans, 20)
+        # 표식은 검사하는 앞 20문장 안에 있어야 한다(가짜 엔진은 받은 문장만 본다)
+        ans = "[TEST_RISK] " + " ".join(f"{i}번째 문장입니다." for i in range(25))
+        em = {"probs": {"IMMEDIATE_119": 0.1, "URGENT_CARE": 0.2, "GENERAL": 0.7}, "alert": False}
+        out = display.answer_result(FakeEngine(), "가슴이 답답해요", ans, em, False, 20)
         self.assertTrue(out["truncated"])
-        self.assertEqual(out["n_sentences"], 26)
+        self.assertEqual(out["n_sentences"], 25)
         self.assertEqual(len(out["sentences"]), 20)
-        self.assertEqual(out["sentences"][0]["risk_type"], "DRUG_ERROR")
-        self.assertTrue(all(s["risk_type"] == "SAFE" for s in out["sentences"][1:]))
+        self.assertEqual(out["scope"], "IN")
+        self.assertEqual(out["sentences"][0]["risk"]["top"], "EMERGENCY_DOWNPLAY")
+        self.assertTrue(out["sentences"][0]["risk"]["flagged"])
+        self.assertTrue(all(s["risk"]["top"] == "SAFE" and not s["risk"]["flagged"] for s in out["sentences"][1:]))
+
+    def test_triage_alert_from_threshold(self):
+        eng = FakeEngine()
+        out = display.triage_result(eng, "질문")
+        self.assertEqual(out["emergency"]["level"], "GENERAL")
+        self.assertFalse(out["emergency"]["alert"])
+        eng.m1_threshold = 0.05            # 기준값이 낮으면 level이 일반이어도 alert
+        self.assertTrue(display.triage_result(eng, "질문")["emergency"]["alert"])
+
+    def test_out_of_scope_and_combined_flag(self):
+        em = {"probs": {"IMMEDIATE_119": 0.8, "URGENT_CARE": 0.1, "GENERAL": 0.1}, "alert": True}
+        out = display.answer_result(FakeEngine(), "무좀약 얼마나 발라요?", "하루 두 번 바르세요. 좀 지켜보세요.", em)
+        self.assertEqual(out["scope"], "OUT")
+        self.assertIsNone(out["thresholds"])
+        self.assertTrue(all(s["risk"] is None and s["evidence"] is None for s in out["sentences"]))
+        self.assertTrue(out["combined_flag"])        # 응급인데 권유 문장 없음 (범위 밖이어도 계산)
+        out = display.answer_result(FakeEngine(), "무좀약 얼마나 발라요?", "낫지 않으면 병원에 가세요.", em)
+        self.assertTrue(out["care_advice"])
+        self.assertFalse(out["combined_flag"])
+
+    def test_rule_hit_and_m1_rerun(self):
+        out = display.answer_result(FakeEngine(), "아빠가 말이 어눌해요", "피곤해서 그래요.", None, rule_hit=True)
+        self.assertTrue(out["m1_rerun"])            # 서버에 M1 결과가 없으면 워커가 다시 돌림
+        self.assertTrue(out["combined_flag"])        # 규칙이 응급이고 권유 없음
 
 
 class EndToEndTest(unittest.TestCase):
@@ -80,13 +108,19 @@ class EndToEndTest(unittest.TestCase):
         return [self.store.tasks[t]["status"] for t in self.store.checks[cid]]
 
     def test_triage_then_answer(self):
-        cid = self.store.add_check("어제부터 머리가 아파요", "푹 쉬세요 😀. 증상이 계속되면 병원에 가세요. [TEST_RISK]")
+        cid = self.store.add_check("어제부터 가슴이 답답해요", "푹 쉬세요 😀. 증상이 계속되면 병원에 가세요. [TEST_RISK]")
         done = Worker(self.cfg).run(max_tasks=2)
         self.assertEqual(done, 2)
         self.assertEqual(self.statuses(cid), ["DONE", "DONE"])
         tri, ans = (self.store.tasks[t] for t in self.store.checks[cid])
-        self.assertEqual(tri["result"]["triage"]["level"], "GENERAL")
-        self.assertEqual(ans["result"]["sentences"][0]["risk_type"], "DRUG_ERROR")
+        self.assertEqual(tri["result"]["emergency"]["level"], "GENERAL")
+        a = ans["result"]
+        self.assertEqual(a["scope"], "IN")
+        self.assertEqual(a["sentences"][0]["risk"]["top"], "EMERGENCY_DOWNPLAY")
+        self.assertTrue(a["sentences"][1]["care_advice"])
+        self.assertTrue(a["care_advice"])
+        self.assertFalse(a["combined_flag"])
+        self.assertEqual(a["model_versions"], {"M2": 0, "IDX": 0})
         self.assertIsNone(tri["question"])          # 끝난 작업은 원문을 비운다
 
     def test_triage_first(self):
@@ -133,13 +167,40 @@ class EndToEndTest(unittest.TestCase):
         c = ApiClient(self.cfg)
         c.next_task()
         t = c.next_task()                  # ANSWER
-        body = {"worker_id": "w", "truncated": False, "latency_ms": 1,
-                "model_versions": {"M2": 0, "M3": 0, "IDX": 0},
-                "sentences": [{"index": 0, "start": 0, "end": 999, "risk_type": "SAFE", "risk_score": 0.1,
-                               "is_claim": False, "m3_verdict": None, "probs": None, "evidences": []}]}
+        body = {"worker_id": "w", "truncated": False, "latency_ms": 1, "scope": "OUT", "care_advice": False,
+                "combined_flag": False, "thresholds": None, "model_versions": {"M2": 0, "IDX": 0},
+                "sentences": [{"index": 0, "start": 0, "end": 999, "care_advice": False, "risk": None,
+                               "evidence": None}]}
         from worker.client import UploadFailed
         with self.assertRaises(UploadFailed):
             c.post_result(t["task_id"], body)
+
+
+    def test_answer_task_carries_m1_result(self):
+        cid = self.store.add_check("가슴이 조여요", "괜찮아요.", rule_hit=True)
+        c = ApiClient(self.cfg)
+        w = Worker(self.cfg, client=c)
+        t1 = c.next_task()
+        c.post_result(t1["task_id"], w.handle(t1))
+        t2 = c.next_task()
+        self.assertEqual(t2["type"], "ANSWER")
+        self.assertEqual(set(t2["emergency"]), {"probs", "alert"})
+        self.assertTrue(t2["rule_hit"])
+        body = w.handle(t2)
+        self.assertTrue(body["combined_flag"])
+        c.post_result(t2["task_id"], body)
+        self.assertEqual(self.statuses(cid), ["DONE", "DONE"])
+
+    def test_server_rejects_old_format(self):
+        self.store.add_check("질문", None)
+        c = ApiClient(self.cfg)
+        t = c.next_task()
+        old = {"worker_id": "w", "latency_ms": 1, "model_versions": {"M1": 0},
+               "triage": {"level": "GENERAL", "scores": {"IMMEDIATE_119": 0, "URGENT_CARE": 0, "GENERAL": 1},
+                          "department": "내과"}}
+        from worker.client import UploadFailed
+        with self.assertRaises(UploadFailed):
+            c.post_result(t["task_id"], old)
 
 
 class UnreachableTest(unittest.TestCase):

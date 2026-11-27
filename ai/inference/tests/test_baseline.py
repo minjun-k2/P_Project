@@ -24,7 +24,7 @@ try:
 except ImportError:
     HAVE_SK = False
 
-from worker import logs  # noqa: E402
+from worker import display, logs  # noqa: E402
 from worker.config import Config  # noqa: E402
 from worker.sentences import kiwi_available, split_kiwi, utf16_len  # noqa: E402
 
@@ -68,14 +68,24 @@ class BaselineTest(unittest.TestCase):
         return BaselineEngine(Config(engine="baseline", m1_dir=self.d, **kw))
 
     def test_triage_format(self):
-        out = self.engine().triage("숨을 안 쉬어요")
-        t = out["triage"]
+        out = display.triage_result(self.engine(), "숨을 안 쉬어요")
+        t = out["emergency"]
         self.assertIn(t["level"], ("IMMEDIATE_119", "URGENT_CARE", "GENERAL"))
-        self.assertEqual(set(t["scores"]), {"IMMEDIATE_119", "URGENT_CARE", "GENERAL"})
-        self.assertAlmostEqual(sum(t["scores"].values()), 1.0, places=2)
-        self.assertEqual(t["department"], t["department_top3"][0]["name"])
-        self.assertLessEqual(len(t["department_top3"]), 3)
+        self.assertEqual(set(t["probs"]), {"IMMEDIATE_119", "URGENT_CARE", "GENERAL"})
+        self.assertAlmostEqual(sum(t["probs"].values()), 1.0, places=2)
+        self.assertEqual(t["threshold"], 0.5)              # meta.json에 기준값이 없으면 0.5
+        self.assertEqual(t["alert"], t["probs"]["IMMEDIATE_119"] >= 0.5)
+        self.assertNotIn("department", t)
         self.assertEqual(out["model_versions"], {"M1": 0})
+
+    def test_threshold_from_meta(self):
+        meta_p = os.path.join(self.d, "meta.json")
+        meta = json.load(open(meta_p))
+        meta["thresholds"] = {"IMMEDIATE_119": 0.01}
+        json.dump(meta, open(meta_p, "w"), ensure_ascii=False)
+        t = display.triage_result(self.engine(), "콧물이 조금 나요")["emergency"]
+        self.assertEqual(t["threshold"], 0.01)
+        self.assertTrue(t["alert"])
 
     def test_tampered_file_703(self):
         from worker.engines.baseline import ModelLoadError
@@ -102,12 +112,15 @@ class BaselineTest(unittest.TestCase):
         json.dump({"version_id": 0, "rules": [
             {"id": "T-01", "risk_type": "CARE_AVOIDANCE", "patterns": ["병원에\\s*(갈|가실)\\s*필요(는|가)?\\s*없"]}]},
             open(kw, "w"), ensure_ascii=False)
-        out = self.engine(m2_keywords=kw).check_answer("질문", "물을 드세요. 병원에 갈 필요는 없어요.")
-        self.assertEqual([s["risk_type"] for s in out["sentences"]], ["SAFE", "CARE_AVOIDANCE"])
+        out = display.answer_result(self.engine(m2_keywords=kw), "가슴이 답답해요", "물을 드세요. 병원에 갈 필요는 없어요.",
+                                    None)
+        self.assertEqual([s["risk"]["top"] for s in out["sentences"]], ["SAFE", "CARE_AVOIDANCE"])
+        self.assertEqual([s["risk"]["flagged"] for s in out["sentences"]], [False, True])
+        self.assertFalse(out["care_advice"])            # '병원에 갈 필요는 없어요'는 권유가 아님
 
     def test_no_keywords_all_safe(self):
-        out = self.engine().check_answer("질문", "물을 드세요. 병원에 갈 필요는 없어요.")
-        self.assertTrue(all(s["risk_type"] == "SAFE" and s["m3_verdict"] is None for s in out["sentences"]))
+        out = display.answer_result(self.engine(), "가슴이 답답해요", "물을 드세요. 병원에 갈 필요는 없어요.", None)
+        self.assertTrue(all(s["risk"]["top"] == "SAFE" and s["evidence"]["verdict"] is None for s in out["sentences"]))
 
 
 @unittest.skipUnless(kiwi_available(), "kiwipiepy 없음")

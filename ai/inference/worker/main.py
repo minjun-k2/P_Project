@@ -9,7 +9,7 @@ import signal
 import time
 from typing import Dict, Optional
 
-from . import __version__, engines, logs
+from . import __version__, display, engines, logs
 from .client import ApiClient, AuthError, StaleTask, Unreachable, UploadFailed
 from .config import Config
 
@@ -39,15 +39,18 @@ class Worker:
         body: Dict = {"worker_id": self.cfg.worker_id}
         try:
             if ttype == "TRIAGE":
-                out = self.engine.triage(task.get("question") or "")
+                out = display.triage_result(self.engine, task.get("question") or "")
                 body.update(out)
-                kv = {"level": out["triage"]["level"]}
+                kv = {"alert": out["emergency"]["alert"]}
             elif ttype == "ANSWER":
-                out = self.engine.check_answer(task.get("question") or "", task.get("answer") or "",
-                                               self.cfg.max_sentences)
-                n_all = out.pop("n_sentences", len(out["sentences"]))
+                out = display.answer_result(self.engine, task.get("question") or "", task.get("answer") or "",
+                                            task.get("emergency"), bool(task.get("rule_hit")),
+                                            self.cfg.max_sentences)
+                n_all = out.pop("n_sentences")
+                if out.pop("m1_rerun"):
+                    logs.info("ANSWER 작업에 M1 결과가 없어 다시 돌림", task=tid)
                 body.update(out)
-                kv = {"sent": len(out["sentences"])}
+                kv = {"scope": out["scope"], "sent": len(out["sentences"]), "combined": out["combined_flag"]}
                 if out["truncated"]:
                     logs.warn("문장 수 상한 초과 - 앞 문장만 검사", 706, task=tid, sent=n_all, used=len(out["sentences"]))
             else:
