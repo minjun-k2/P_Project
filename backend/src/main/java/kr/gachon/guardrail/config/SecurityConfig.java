@@ -35,6 +35,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.DELETE, "/api/auth/tokens", "/api/users/me").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/users/me").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/users/me", "/api/users/me/password").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/consultations", "/api/consultations/{sessionId}/messages").hasRole("USER")
+                        .requestMatchers(HttpMethod.GET, "/api/consultations", "/api/consultations/{sessionId}", "/api/checks/{checkId}").hasRole("USER")
+                        .requestMatchers(HttpMethod.PUT, "/api/consultations/{sessionId}").hasRole("USER")
+                        .requestMatchers(HttpMethod.DELETE, "/api/consultations", "/api/consultations/{sessionId}").hasRole("USER")
                         // Role boundaries are declared, but these features remain disabled until implemented.
                         .requestMatchers("/api/admin/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasRole("ADMIN"),

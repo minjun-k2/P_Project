@@ -10,6 +10,8 @@ public enum ApiError {
     TOKEN(401, 607, "토큰 없음·만료·위조"),
     CURRENT_PASSWORD(400, 608, "현재 비밀번호 불일치"),
     FORBIDDEN(403, 609, "다른 사람(다른 업체)의 자료 접근"),
+    NOT_FOUND(404, 610, "대상 없음"),
+    RATE_LIMIT(429, 616, "호출 한도 초과"),
     INACTIVE(403, 617, "탈퇴·정지 계정"),
     INTERNAL(500, 500, "서버 내부 오류");
 
