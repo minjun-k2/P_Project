@@ -6,7 +6,7 @@
 - 위험 실태 리포트(데이터 분석 산출물)
 - 가드레일 켬/끔 검증(같은 질문에 대한 답변을 가드레일 없이 / 있이 보여 줌)
 
-어떤 모델을 쓸지는 팀장과 회의에서 정한다. 이 스크립트는 Gemini·OpenAI 둘 다 받는다.
+이 스크립트는 Gemini·OpenAI 둘 다 받는다.
 키는 `.env`에 `GEMINI_API_KEY=`·`OPENAI_API_KEY=` 줄로 넣는다(`.env.example`에는 다음 공용 파일 PR에서 `GEMINI_API_KEY`를 추가).
 
 ## 지키는 것
