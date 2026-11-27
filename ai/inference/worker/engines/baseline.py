@@ -29,8 +29,8 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def load_model_dir(path: str) -> Dict:
-    """meta.json 확인 후 joblib 파일들을 읽어 {이름: 객체, 'meta': meta}로 돌려준다"""
+def verify_model_dir(path: str) -> Dict:
+    """meta.json을 읽고 files의 파일이 모두 있고 해시가 맞는지 확인한 뒤 meta를 돌려준다 (702·703·704)"""
     meta_path = os.path.join(path, "meta.json")
     if not os.path.isfile(meta_path):
         raise ModelLoadError(704, f"meta.json 없음: {path}")
@@ -42,6 +42,12 @@ def load_model_dir(path: str) -> Dict:
             raise ModelLoadError(702, f"파일 없음: {name}")
         if _sha256(p) != digest:
             raise ModelLoadError(703, f"해시 불일치: {name}")
+    return meta
+
+
+def load_model_dir(path: str) -> Dict:
+    """meta.json 확인 후 joblib 파일들을 읽어 {이름: 객체, 'meta': meta}로 돌려준다"""
+    meta = verify_model_dir(path)
     try:
         import joblib
         import sklearn
@@ -64,12 +70,8 @@ class BaselineEngine(Engine):
 
     def __init__(self, cfg):
         if not cfg.m1_dir:
-            raise ModelLoadError(704, "WORKER_M1_DIR이 비어 있음 (export_m1_baseline.py 결과 폴더)")
-        m = load_model_dir(cfg.m1_dir)
-        self.meta = m["meta"]
-        self.urgency = m["m1_urgency"]
-        self.dept = m["m1_dept"]
-        self.level_map = self.meta["labels"]["urgency"]          # '즉시 119' → 'IMMEDIATE_119'
+            raise ModelLoadError(704, f"WORKER_M1_DIR이 비어 있음 ({self.m1_dir_hint})")
+        self._init_m1(cfg)                                       # self.meta 등 M1 부분 (엔진마다 다름)
         self.m1_version = int(self.meta.get("version_id", 0))    # DB 등록 전에는 0
         thr = (self.meta.get("thresholds") or {}).get("IMMEDIATE_119")
         if thr is None:
@@ -89,6 +91,15 @@ class BaselineEngine(Engine):
             self.m2_scores("시험", ["시험 답변입니다.", "두 번째 문장입니다."], {"probs": {}, "alert": False})
         except Exception as e:
             raise ModelLoadError(704, f"시험 추론 실패: {type(e).__name__}")
+
+    m1_dir_hint = "export_m1_baseline.py 결과 폴더"
+
+    def _init_m1(self, cfg):
+        m = load_model_dir(cfg.m1_dir)
+        self.meta = m["meta"]
+        self.urgency = m["m1_urgency"]
+        self.dept = m["m1_dept"]
+        self.level_map = self.meta["labels"]["urgency"]          # '즉시 119' → 'IMMEDIATE_119'
 
     @staticmethod
     def _load_keywords(path: str):

@@ -1,4 +1,4 @@
-# 추론 워커. v0.8에 onnxruntime·faiss-cpu·tokenizers 추가
+# 추론 워커
 requests>=2.31,<3
 python-dotenv>=1.0,<2
 # baseline 엔진 (v0.5): 모델 파일을 만든 버전과 같아야 읽힌다 (meta.json의 sklearn_version, 다르면 704)
@@ -10,3 +10,6 @@ numpy==2.0.2
 pandas==2.3.3
 pyarrow==21.0.0
 scipy>=1.13,<2
+# onnx 엔진 (v0.8): M1 int8 ONNX. 버전은 export_m1_onnx.py로 만든 환경과 같게(다르면 경고)
+onnxruntime==1.19.2
+tokenizers==0.22.2
