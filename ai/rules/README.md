@@ -1,11 +1,12 @@
-# ai/rules — 응급 단어 규칙 · M2 위험 변형 규칙
+# ai/rules — 응급 단어 규칙 · M2 위험 변형 규칙 · 표시 규칙
 
-이 폴더에는 규칙 두 가지가 있다.
+이 폴더에는 규칙 세 가지가 있다.
 
 | 규칙 | 파일 | 쓰는 곳 |
 |---|---|---|
 | 응급 단어 규칙 | `emergency_rules.json`, `emergency_rule.py`, `test_emergency_rule.py` | 서비스(API 서버): 질문이 즉시 119인지 |
 | M2 위험 변형 규칙 | `m2_transform_rules.json`, `m2_transform.py`, `test_m2_transform.py` | 학습 데이터: 정상 답변을 위험 답변으로 바꾸기 ([아래](#m2-위험-변형-규칙)) |
+| 표시 규칙 | `display_rules.json`, `display_rule.py`, `test_display_rule.py` | 서비스(워커)·평가: 심뇌혈관 범위 판단, 병원·119 권유 문장, 결합 규칙 (v0, 11/27) |
 
 # 응급 단어 규칙
 

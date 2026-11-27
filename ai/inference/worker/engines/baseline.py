@@ -1,7 +1,9 @@
 """v0.5 기준선 엔진.
 
-- TRIAGE: M1 기준선(TF-IDF + 로지스틱 회귀, ai/training/export_m1_baseline.py가 만든 폴더)
-- ANSWER: Kiwi 문장 나누기 + M2 금지어 목록(있으면) / M3는 아직 없음(BM25 연결은 임경섭 결과가 나오면)
+- TRIAGE: M1 기준선(TF-IDF + 로지스틱 회귀, ai/training/export_m1_baseline.py가 만든 폴더). 확률은 보정 전.
+  즉시 119 기준값은 meta.json의 thresholds.IMMEDIATE_119(검증셋 재현율 0.90 값), 없으면 0.5로 두고 경고
+- ANSWER: Kiwi 문장 나누기 + M2 금지어 목록(있으면, 맞으면 그 유형 0.9) / 근거(BM25)는 다음 단계
+  (진료과 모델은 읽기만 하고 결과에 내보내지 않는다. 진료과 안내는 확장 1)
 
 모델 폴더는 meta.json의 파일 해시와 scikit-learn 버전을 확인한 뒤 읽는다.
   해시가 다르면 703(무결성 오류), 버전이 다르거나 읽기·시험 추론이 실패하면 704(로드 실패) — 설계서 8.4
@@ -14,8 +16,8 @@ import os
 import re
 from typing import Dict, List, Optional
 
-from ..sentences import split
-from .base import Engine, RISK_TYPES
+from .. import logs
+from .base import DEFAULT_119_THRESHOLD, Engine, RISK_TYPES
 
 
 class ModelLoadError(Exception):
@@ -74,10 +76,15 @@ class BaselineEngine(Engine):
         self.dept = m["m1_dept"]
         self.level_map = self.meta["labels"]["urgency"]          # '즉시 119' → 'IMMEDIATE_119'
         self.m1_version = int(self.meta.get("version_id", 0))    # DB 등록 전에는 0
+        thr = (self.meta.get("thresholds") or {}).get("IMMEDIATE_119")
+        if thr is None:
+            logs.warn("M1 meta.json에 즉시 119 기준값이 없음 - 0.5로 둠(검증셋에서 정해 넣을 것)", 704)
+            thr = DEFAULT_119_THRESHOLD
+        self.m1_threshold = float(thr)
         self.m2_rules, self.m2_version = self._load_keywords(cfg.m2_keywords)
         try:  # 시험 추론 (설계서: 로드 후 시험 추론이 실패하면 704)
-            self.triage("시험 문장입니다")
-            self.check_answer("시험", "시험 답변입니다. 두 번째 문장입니다.")
+            self.m1_probs("시험 문장입니다")
+            self.m2_scores("시험", ["시험 답변입니다.", "두 번째 문장입니다."], {"probs": {}, "alert": False})
         except Exception as e:
             raise ModelLoadError(704, f"시험 추론 실패: {type(e).__name__}")
 
@@ -98,33 +105,22 @@ class BaselineEngine(Engine):
         return rules, int(d.get("version_id", 0))
 
     # ---------------------------------------------------------------- M1
-    def triage(self, question: str) -> Dict:
-        q = [question or ""]
-        pu = self.urgency.predict_proba(q)[0]
-        scores = {self.level_map[c]: round(float(p), 4) for c, p in zip(self.urgency.classes_, pu)}
-        level = max(scores, key=scores.get)
-        pd_ = self.dept.predict_proba(q)[0]
-        order = pd_.argsort()[::-1][:3]
-        top3 = [{"name": str(self.dept.classes_[i]), "score": round(float(pd_[i]), 4)} for i in order]
-        return {"triage": {"level": level, "scores": scores, "department": top3[0]["name"], "department_top3": top3},
-                "model_versions": {"M1": self.m1_version}}
+    def m1_probs(self, question: str) -> Dict[str, float]:
+        pu = self.urgency.predict_proba([question or ""])[0]
+        return {self.level_map[c]: float(p) for c, p in zip(self.urgency.classes_, pu)}
 
-    # ---------------------------------------------------------------- M2·M3
-    def _m2(self, sentence: str):
+    # ---------------------------------------------------------------- M2
+    def _m2(self, sentence: str) -> Dict[str, float]:
         for risk, pats in self.m2_rules:
             if any(p.search(sentence) for p in pats):
-                return risk, 1.0
-        return "SAFE", 0.0
+                probs = {t: 0.0 for t in RISK_TYPES}
+                probs[risk], probs["SAFE"] = 0.9, 0.1
+                return probs
+        return {t: (1.0 if t == "SAFE" else 0.0) for t in RISK_TYPES}
 
-    def check_answer(self, question: str, answer: str, max_sentences: int = 20) -> Dict:
-        spans = split(answer)
-        used = spans[:max_sentences]
-        sents: List[Dict] = []
-        for sp in used:
-            risk, score = self._m2(sp.text)
-            sents.append({"index": sp.index, "start": sp.start, "end": sp.end,
-                          "risk_type": risk, "risk_score": score,
-                          # M3(BM25 근거 검색·판정)는 아직 없음 → 주장 문장 판정 없이 넘긴다
-                          "is_claim": False, "m3_verdict": None, "probs": None, "evidences": []})
-        return {"truncated": len(spans) > max_sentences, "n_sentences": len(spans), "sentences": sents,
-                "model_versions": {"M2": self.m2_version, "M3": 0, "IDX": 0}}
+    def m2_scores(self, question: str, sentences: List[str], emergency: Dict):
+        # 근거(BM25 검색·판정)는 아직 없음 → 빈 근거
+        return [(self._m2(s), {"verdict": None, "probs": None, "items": []}) for s in sentences]
+
+    def model_versions(self):
+        return {"triage": {"M1": self.m1_version}, "answer": {"M2": self.m2_version, "IDX": 0}}
