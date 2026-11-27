@@ -15,7 +15,7 @@
 입력: data/interim/medknow_docs.parquet, healthqa_answers.parquet, data/stats/disease_doc_coverage.csv(eda.py link가 만듦)
 출력: data/stats/disease_synonyms.csv (사전 표. 사전 내용 자체는 이 코드의 SYNONYMS·SYNONYMS_FEW)
       data/stats/stats_synonyms.json (효과 수치)
-주의: 사전은 Claude가 후보를 적고 문서로 검증한 것이다. 의학적으로 맞는지는 팀·멘토 검토가 필요하다.
+주의: 사전은 후보를 적고 문서로 검증한 것이다. 의학적으로 맞는지는 팀·멘토 검토가 필요하다.
 """
 import bisect
 import json

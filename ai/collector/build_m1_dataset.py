@@ -50,7 +50,7 @@ URGENCY_LABELS = ["즉시 119", "빠른 진료", "일반"]
 STRONG_EMERGENCY = re.compile(r"심정지|숨을\s*안\s*쉬|숨\s*안\s*쉬|호흡이\s*없|의식이\s*없|의식\s*없|맥박이\s*없|심폐소생|"
                               r"CPR|의식을\s*잃")
 
-QUESTIONS_PER_DISEASE = 90   # 질환당 최대 질문 수 → 약 5만 건 (CLAUDE.md 6절 계획)
+QUESTIONS_PER_DISEASE = 90   # 질환당 최대 질문 수 → 약 5만 건 (데이터 계획)
 
 
 def split_names(n, rng):
