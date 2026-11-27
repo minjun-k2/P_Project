@@ -29,6 +29,7 @@ class Config:
     log_level: str = "INFO"
     m1_dir: str = ""                                  # baseline: M1 기준선 폴더 (meta.json·*.joblib)
     m2_keywords: str = ""                             # baseline: M2 금지어 목록 JSON (비우면 모든 문장 안전)
+    index_dir: str = ""                               # baseline·onnx: BM25 근거 색인 폴더 (비우면 근거 없이)
 
     @classmethod
     def from_env(cls, env_file: str | None = None) -> "Config":
@@ -53,4 +54,5 @@ class Config:
         c.log_level = e("WORKER_LOG_LEVEL", c.log_level)
         c.m1_dir = e("WORKER_M1_DIR", c.m1_dir)
         c.m2_keywords = e("WORKER_M2_KEYWORDS", c.m2_keywords)
+        c.index_dir = e("WORKER_INDEX_DIR", c.index_dir)
         return c

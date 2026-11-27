@@ -10,7 +10,7 @@ API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **�
 | 단계 | 엔진 | 내용 |
 |---|---|---|
 | v0.3 (11/26) | `fake` | TRIAGE는 항상 일반 0.7(alert 없음), ANSWER는 범위 안이면 모든 문장 안전. 답변 앞부분에 `[TEST_RISK]`가 있으면 첫 문장을 응급 축소로. 범위·권유 문장·결합 규칙은 진짜 |
-| v0.5 (11/29) | `baseline` | M1 TF-IDF 기준선(응급도 확률, 1건 1~4ms, 기준값은 `meta.json`의 `thresholds`), Kiwi 문장 나누기, M2 금지어 목록(파일이 있으면). BM25 근거는 임경섭 색인으로 붙일 차례 |
+| v0.5 (11/29) | `baseline` | M1 TF-IDF 기준선(응급도 확률, 1건 1~4ms, 기준값은 `meta.json`의 `thresholds`), Kiwi 문장 나누기, M2 금지어 목록(파일이 있으면), BM25 근거(색인 폴더가 있으면, 임경섭 `ai/training/m3`) |
 | v0.8 (12/4) | `onnx` | 미세조정 M1·M2 int8 ONNX + BM25 근거 (다음 작업) |
 
 ## 파일
@@ -20,6 +20,7 @@ API 서버의 내부 API(`/internal/check-tasks/…`)에서 검사 작업을 **�
 | `worker/main.py` | 가져가기 → 판정 → 올리기 반복. 연결이 끊기면 1·2·4…초(최대 30초) 간격으로 다시 시도(708), 멈춤 신호에는 처리 중인 작업을 끝내고 멈춤 |
 | `worker/client.py` | 내부 API 호출. 204 = 작업 없음, 401 = 키 오류(701), 409 + 711 = 이미 끝난 작업(결과 버림), 업로드 3회 실패(709) |
 | `worker/engines/` | 판정 엔진. 확률만 만든다: `m1_probs()`·`m2_scores()`·`model_versions()`. `baseline.py`는 모델 폴더의 `meta.json` 해시(703)·scikit-learn 버전(704)을 확인하고 읽는다 |
+| `worker/evidence.py` | BM25 근거 검색 연결. 임경섭 `EvidenceSearcher`를 그대로 불러 쓰고(학습·서비스 근거가 같게), 근거 없음 기준 이상만 남긴다 |
 | `worker/display.py` | 결과 본문 만들기: 기준값 적용(`alert`·`flagged`), 범위(`scope`), 병원·119 권유 문장(`care_advice`), 결합 규칙(`combined_flag`). 규칙은 `ai/rules/display_rule.py` |
 | `worker/sentences.py` | 답변 문장 나누기. 위치(start·end)는 **UTF-16 단위**(API 서버 Java·앱 React Native와 같은 기준) |
 | `worker/logs.py` | 설계서 8.3절 형식 로그 `날짜.시각 [레벨] 코드 : 메시지 key=value`. **질문·답변 원문은 남기지 않는다** |
@@ -53,6 +54,7 @@ WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m 
 | `WORKER_TYPES` | `TRIAGE,ANSWER` | 가져갈 작업 종류 |
 | `WORKER_ENGINE` | `fake` | 판정 엔진 |
 | `WORKER_M1_DIR` | (없음) | baseline: `ai/training/export_m1_baseline.py`가 만든 폴더 (`data/models/m1/<날짜-순번>/`) |
+| `WORKER_INDEX_DIR` | (비움 = 근거 없이) | BM25 근거 색인 폴더(`ai/training/m3/search_evidence.py build` 결과, `data/index/m3/evidence-<버전>/`). 근거 없음 기준 미만이면 `items=[]`·`verdict=NOT_FOUND` |
 | `WORKER_M2_KEYWORDS` | (비움 = 모든 문장 안전) | baseline: M2 금지어 목록 JSON `{"version_id": 0, "rules": [{"id", "risk_type", "patterns": [정규식…]}]}` |
 | `WORKER_LOG_DIR` | (비움 = 화면만) | 운영 VM은 `/var/log/guardrail` (guardrail-worker.log 30일, guardrail-worker-error.log 90일) |
 
