@@ -15,6 +15,7 @@
 | `build_answer_sentences.py` | 의료진 답변 중복 제거(MinHash 0.9)와 문장 나누기(Kiwi). 위험 변형·근거 대조 쌍의 재료 | [답변정제_설명.md](답변정제_설명.md) |
 | `count_sentence_dups.py` | 문장 단위 중복(상투 문장)을 세어 `sentence_freq.parquet`로 | [답변정제_설명.md](답변정제_설명.md) |
 | `select_m2_sources.py` | M2 위험 변형에 쓸 원본 정상 답변을 위험 종류별로 고른다(질환 단위 8:1:1, M1 진료과 분할과 같은 질환 배정) | 파일 안 설명 |
+| `collect_llm_answers.py` | 팀이 쓴 공개 질문을 외부 LLM(Gemini·GPT)에 보내 실제 AI 답변을 모은다(가림 후 전송, 이어 받기, 예산·한도 멈춤) | [AI답변수집_설명.md](AI답변수집_설명.md) |
 
 ## 실행 순서
 
@@ -59,3 +60,13 @@ python ai/collector/build_disease_synonyms.py  # → data/stats/disease_synonyms
 - 쓰는 AI Hub 데이터: 초거대 AI 헬스케어 질의응답(71762), 필수의료·전문 의학지식(71875·71874), 119 지능형 신고접수(71768, 라벨링 데이터만)
 - 결과 parquet에는 원문이 들어 있습니다. **커밋하지 말고**, 숫자만 담은 결과는 `data/stats/*.json`에 생깁니다.
 - 기준선 점수는 [ai/training/M1기준선_설명.md](../training/M1기준선_설명.md)
+
+실제 AI 답변(M2 시험지·위험 리포트 재료)은 팀이 쓴 질문 표로 모읍니다. 키는 `.env`의 `GEMINI_API_KEY`·`OPENAI_API_KEY`.
+
+```bash
+pip install requests python-dotenv
+python ai/collector/collect_llm_answers.py run --provider fake --model fake --purpose dev --questions 질문.csv   # 키 없이 흐름 확인
+python ai/collector/collect_llm_answers.py run --provider gemini --model <모델 ID> --purpose service --questions 질문.csv --samples 5 --limit 3
+python ai/collector/collect_llm_answers.py status
+python -m unittest discover -s ai/collector/tests -v   # 시험 (키·네트워크 필요 없음)
+```
