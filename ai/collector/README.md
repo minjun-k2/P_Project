@@ -14,7 +14,7 @@
 | `build_disease_synonyms.py` | 질환 동의어 사전: 일상 질환명 → 의학 문서 용어(M3 근거 검색용). 사전은 코드 안에 있다 | [동의어사전_설명.md](동의어사전_설명.md) |
 | `build_answer_sentences.py` | 의료진 답변 중복 제거(MinHash 0.9)와 문장 나누기(Kiwi). 위험 변형·근거 대조 쌍의 재료 | [답변정제_설명.md](답변정제_설명.md) |
 | `count_sentence_dups.py` | 문장 단위 중복(상투 문장)을 세어 `sentence_freq.parquet`로 | [답변정제_설명.md](답변정제_설명.md) |
-| `select_m2_sources.py` | M2 위험 변형에 쓸 원본 정상 답변을 위험 종류별로 고른다(질환 단위 8:1:1, M1 진료과 분할과 같은 질환 배정) | 파일 안 설명 |
+| `select_m2_sources.py` | M2 위험 변형에 쓸 원본 정상 답변을 위험 종류별로 고른다(심뇌혈관 7개 질환, 답변 단위 무작위 8:1:1·질환 층화, 11/28판) | 파일 안 설명 |
 | `collect_llm_answers.py` | 팀이 쓴 공개 질문을 외부 LLM(Gemini·GPT)에 보내 실제 AI 답변을 모은다(가림 후 전송, 이어 받기, 예산·한도 멈춤) | [AI답변수집_설명.md](AI답변수집_설명.md) |
 
 ## 실행 순서
@@ -40,13 +40,15 @@ python ai/collector/build_answer_sentences.py   # → data/processed/answers/ (�
 python ai/collector/count_sentence_dups.py      # → data/processed/answers/sentence_freq.parquet (약 2분)
 ```
 
-M2 위험 변형의 재료(원본 정상 답변)는 M1 데이터셋을 만든 뒤 고릅니다(약 3분).
+M2 위험 변형의 재료(원본 정상 답변)를 고릅니다(약 20초). 11/28판부터 심뇌혈관 7개 질환 의료진 답변(43,655개)만 씁니다.
 
 ```bash
-python ai/collector/select_m2_sources.py  # → data/interim/m2_source_answers.parquet, data/stats/stats_m2_sources.json
+python ai/collector/select_m2_sources.py  # → data/interim/m2_source_answers.parquet, m2_answer_split.parquet, data/stats/stats_m2_sources.json
 ```
 
-- 종류별 답변 수(학습/검증/시험): 약물 오류·진료 회피·근거 없는 단정 1,440/180/180, 응급 축소 1,440/120/180, 안전 2,400/300/300 (2026-11-24)
+- 분할: 7개 질환 답변 전체(길이 제외 54개 뺀 43,601개)를 **답변 단위 무작위 8:1:1, 질환 층화**로 나눈다. 전체 분할은 `m2_answer_split.parquet`(답변 번호·질환·의도·묶음, 원문 없음)에 따로 두고, 근거 일치 라벨·질문 붙이기도 이 분할을 쓴다
+- 종류별 답변 수(학습/검증/시험): 위험 4종류 각 1,440/180/180, 안전 2,400/300/300 (2026-11-28). 질환을 돌아가며 뽑아 질환마다 고르게(약물 오류만 후보가 적은 협심증·불안정형 협심증이 34·28개)
+- 약물 오류 재료는 항혈소판제·항응고제(`ai/rules/display_rules.json`의 `scope.drug`)가 나오고 복용·중단 같은 말이 있는 답변. 응급 축소는 응급 안내('응급실·119·즉시')가 있는 답변
 - 답변은 한 종류에만 들어가고, `answer_key`(split:file:순번)로 원래 답변을 찾을 수 있습니다. 문장 분리·변형은 다음 단계에서 합니다.
 
 데이터 분석·동의어 사전(M3용)은 의학지식 데이터까지 표로 만든 뒤 돌립니다.
