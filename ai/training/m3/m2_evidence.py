@@ -14,7 +14,7 @@
    - role이 없는 문장(실제 AI 답변 시험지 등)은 -1(보조 손실에서 뺌)
    사람이 근거를 하나하나 확인한 라벨이 아니라 만든 방식에서 나온 약한 라벨이다. 주 출력(위험 5분류)을 돕는 보조 손실용이다.
 3. M1 결과 (선택, --m1_dir)
-   M1 모델 폴더(ai/training/export_m1_baseline.py와 같은 형식: meta.json 해시 확인 → m1_urgency.joblib)로 질문의
+   M1 모델 폴더(export_m1_baseline.py의 m1_urgency.joblib 또는 export_m1_onnx.py의 model.onnx, meta.json 해시 확인)로 질문의
    응급도 3단계 확률을 구해 'M1 즉시 119 87% · …' 글로 붙인다. 폴더를 주지 않으면 M1 칸은 비운다.
 4. 입력 만들기 (M2InputBuilder) — KLUE-RoBERTa 512토큰 안에 맞춘다(변경 안내: 근거 하나 100토큰 이하)
    [CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP]
@@ -119,7 +119,13 @@ def sha256_file(path: Path) -> str:
 
 
 class M1Scorer:
-    """M1 모델 폴더(meta.json + m1_urgency.joblib)로 질문의 응급도 3단계 확률을 구한다. 워커와 같이 해시를 먼저 확인한다."""
+    """M1 모델 폴더로 질문의 응급도 3단계 확률을 구한다. 워커와 같이 해시를 먼저 확인한다.
+
+    - 기준선: meta.json + m1_urgency.joblib (export_m1_baseline.py)
+    - ONNX: meta.json + model.onnx + tokenizer.json (export_m1_onnx.py). 워커 engines/onnx.py와 같은 계산:
+      질문 하나씩(패딩 없이 · int8 동적 양자화라 묶으면 값이 조금 달라짐) softmax(urgency_logits / temperature).
+      이름은 meta.json labels.urgency의 한글 이름 (즉시 119 · 빠른 진료 · 일반)
+    """
 
     def __init__(self, model_dir: Path):
         model_dir = Path(model_dir)
@@ -127,14 +133,38 @@ class M1Scorer:
         for name, digest in meta.get("files", {}).items():
             if sha256_file(model_dir / name) != digest:
                 raise SystemExit(f"[703] M1 모델 파일 해시가 다릅니다: {model_dir / name}")
+        self.version = meta.get("build_key") or model_dir.name
+        self.onnx = "model.onnx" in meta.get("files", {})
+        if self.onnx:
+            import onnxruntime as ort  # noqa: PLC0415 - ONNX M1을 쓸 때만
+            from tokenizers import Tokenizer  # noqa: PLC0415
+
+            self.sess = ort.InferenceSession(str(model_dir / "model.onnx"), providers=["CPUExecutionProvider"])
+            self.tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+            self.tok.enable_truncation(max_length=int(meta.get("max_len", 256)))
+            self.tok.no_padding()
+            self.temperature = float(meta.get("temperature", 1.0))
+            labels = meta["labels"]
+            name_of = {code: ko for ko, code in labels["urgency"].items()}
+            self.classes = [name_of[c] for c in labels["urgency_order"]]
+            return
         import joblib  # noqa: PLC0415 - M1을 쓸 때만
 
         self.model = joblib.load(model_dir / "m1_urgency.joblib")
         self.classes = [str(c) for c in self.model.classes_]
-        self.version = meta.get("build_key") or model_dir.name
+
+    def _onnx_one(self, question: str) -> np.ndarray:
+        e = self.tok.encode(question)
+        feed = {"input_ids": np.array([e.ids], dtype=np.int64), "attention_mask": np.array([e.attention_mask], dtype=np.int64)}
+        z = self.sess.run(["urgency_logits"], feed)[0][0] / self.temperature
+        p = np.exp(z - z.max())
+        return p / p.sum()
 
     def scores(self, questions: Sequence[str], batch: int = 2048) -> np.ndarray:
         qs = [q or "" for q in questions]
+        if self.onnx:
+            out = [self._onnx_one(q) for q in progress(qs, desc="M1 응급도 (ONNX)", unit="질문", disable=len(qs) < 500)]
+            return np.vstack(out) if out else np.zeros((0, len(self.classes)))
         out = []
         for s in progress(range(0, len(qs), batch), desc="M1 응급도", unit="묶음", disable=len(qs) < batch * 2):
             out.append(self.model.predict_proba(qs[s:s + batch]))
@@ -253,7 +283,7 @@ def main() -> None:
     ap.add_argument("--data_version", default=m3.DATA_VERSION, help="근거 색인 버전 (data/index/m3/evidence-{버전})")
     ap.add_argument("--k", type=int, default=m3.TOP_K, help="변경 안내: 근거 1~3개")
     ap.add_argument("--plain", action="store_true", help="근거 출처 섞기 없이 전체 순위로 (기본: 의학지식 1자리)")
-    ap.add_argument("--m1_dir", type=Path, help="M1 모델 폴더 (meta.json + m1_urgency.joblib). 없으면 M1 칸은 비움")
+    ap.add_argument("--m1_dir", type=Path, help="M1 모델 폴더 (기준선 joblib 또는 ONNX, meta.json 해시 확인). 없으면 M1 칸은 비움")
     ap.add_argument("--tokenizer", default="klue/roberta-base", help="입력 길이 확인용. 'none'이면 건너뜀")
     ap.add_argument("--max_len", type=int, default=512)
     ap.add_argument("--limit", type=int, help="묶음마다 앞에서 몇 문장만 (결과는 *-smoke)")
