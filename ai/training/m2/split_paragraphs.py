@@ -18,11 +18,11 @@
   6. 의약품 정보(source_spec = nedrug, 국문의 약 62%)는 is_drug로 표시한다 (3.2, 약물 오류 판정·분석용)
 
 실행 (저장소 루트에서)
-  python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash   # 동작 확인 (결과는 v1.0-smoke/)
-  python ai/training/m3/split_paragraphs.py                            # 전체
+  python ai/training/m2/split_paragraphs.py --limit 500 --no_minhash   # 동작 확인 (결과는 v1.0-smoke/)
+  python ai/training/m2/split_paragraphs.py                            # 전체
 입력: data/interim/medknow_docs.parquet  (ai/collector/build_tables.py medknow)
-출력: data/m3/paragraphs/{데이터 버전}/paragraphs.parquet  (원문 포함, 커밋 금지. 서비스 DB 근거 문서 테이블 원본)
-      data/m3/paragraphs/{데이터 버전}/meta.json · data/stats/stats_m3_paragraphs.json  (규칙·숫자만)
+출력: data/m2/paragraphs/{데이터 버전}/paragraphs.parquet  (원문 포함, 커밋 금지. 서비스 DB 근거 문서 테이블 원본)
+      data/m2/paragraphs/{데이터 버전}/meta.json · data/stats/stats_m2_paragraphs.json  (규칙·숫자만)
 """
 from __future__ import annotations
 
@@ -36,10 +36,10 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-import common as m3
+import common
 from common import get_logger, progress, write_json, write_parquet
 
-log = get_logger("m3.split_paragraphs")
+log = get_logger("m2.split_paragraphs")
 
 DRUG_SPEC = "nedrug"
 SentenceSplitter = Callable[[list[str]], Iterator[list[str]]]
@@ -77,9 +77,9 @@ def make_splitter(name: str, workers: int, kss_backend: str = "fast") -> Sentenc
     if name == "regex":
         return lambda texts: (regex_split(t) for t in texts)
     if name == "kiwi":
-        kiwi = m3.make_kiwi(workers)
+        kiwi = common.make_kiwi(workers)
         return lambda texts: ([s.text.strip() for s in sents if s.text.strip()]
-                              for sents in m3.kiwi_batch(kiwi.split_into_sents, list(texts), workers))
+                              for sents in common.kiwi_batch(kiwi.split_into_sents, list(texts), workers))
     if name == "kss":
         import kss
 
@@ -297,11 +297,11 @@ def _pct(x: pd.Series) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data_version", default=m3.DATA_VERSION)
+    ap.add_argument("--data_version", default=common.DATA_VERSION)
     ap.add_argument("--langs", nargs="+", default=["국문"], help="3.2 F-07: 영문 1차 제외")
     ap.add_argument("--min_doc_chars", type=int, default=100, help="3.2 F-07: 이보다 짧은 문서 제외")
     ap.add_argument("--max_doc_chars", type=int, default=10_000, help="3.2 F-07: 이보다 긴 문서(깨진 문서) 제외")
-    ap.add_argument("--max_tokens", type=int, default=m3.MAX_PARAGRAPH_TOKENS, help="3.3: 문단 384토큰 이하")
+    ap.add_argument("--max_tokens", type=int, default=common.MAX_PARAGRAPH_TOKENS, help="3.3: 문단 384토큰 이하")
     ap.add_argument("--min_chars", type=int, default=300, help="2.2 DR-05: 300~500자")
     ap.add_argument("--max_chars", type=int, default=500)
     ap.add_argument("--overlap_sentences", type=int, default=1, help="3.3: 앞 문단 마지막 문장 1개를 겹쳐 넣음")
@@ -321,14 +321,14 @@ def main() -> None:
 
     rules = ParagraphRules(a.max_tokens, a.min_chars, a.max_chars, a.overlap_sentences, a.min_paragraph_chars)
     t0 = time.time()
-    if not m3.MEDKNOW_DOCS.exists():
-        raise SystemExit(f"{m3.MEDKNOW_DOCS} 가 없습니다. 먼저 python ai/collector/build_tables.py medknow 를 실행하세요.")
-    docs = pd.read_parquet(m3.MEDKNOW_DOCS)
+    if not common.MEDKNOW_DOCS.exists():
+        raise SystemExit(f"{common.MEDKNOW_DOCS} 가 없습니다. 먼저 python ai/collector/build_tables.py medknow 를 실행하세요.")
+    docs = pd.read_parquet(common.MEDKNOW_DOCS)
     log.info("원천 문서 %d건", len(docs))
     docs, st_docs = clean_docs(docs, a.langs, a.min_doc_chars, a.max_doc_chars)
     if a.limit:
         docs = docs.sample(min(a.limit, len(docs)), random_state=a.seed).sort_index().reset_index(drop=True)
-    docs["doc_id"] = [m3.doc_id(i) for i in range(len(docs))]
+    docs["doc_id"] = [common.doc_id(i) for i in range(len(docs))]
     docs["is_drug"] = docs["source_spec"].fillna("").str.lower().eq(DRUG_SPEC)
     splitter_name = f"kss-{a.kss_backend}" if a.splitter == "kss" else a.splitter
     log.info("정리 후 문서 %d건 → 문단 만들기 (문장 분리 %s)", len(docs), splitter_name)
@@ -344,9 +344,9 @@ def main() -> None:
         st["paragraphs_dropped_minhash"] = int((~keep).sum())
         p = p[keep].reset_index(drop=True)
         log.info("MinHash 중복 %d개 제거 (%.0f초)", st["paragraphs_dropped_minhash"], time.time() - t1)
-    p.insert(0, "evidence_id", [m3.evidence_id(i) for i in range(len(p))])
+    p.insert(0, "evidence_id", [common.evidence_id(i) for i in range(len(p))])
 
-    out_dir = m3.data_path("paragraphs", m3.output_version(a.data_version, bool(a.limit)))
+    out_dir = common.data_path("paragraphs", common.output_version(a.data_version, bool(a.limit)))
     write_parquet(p, out_dir / "paragraphs.parquet")
     meta = {
         "dataset": "근거 문단", "data_version": a.data_version, "sentence_splitter": splitter_name,
@@ -360,7 +360,7 @@ def main() -> None:
         "seconds": round(time.time() - t0, 1),
     }
     write_json(out_dir / "meta.json", meta)
-    write_json(m3.STATS_DIR / ("stats_m3_paragraphs.json" if not a.limit else "stats_m3_paragraphs_smoke.json"), meta)
+    write_json(common.STATS_DIR / ("stats_m2_paragraphs.json" if not a.limit else "stats_m2_paragraphs_smoke.json"), meta)
     log.info("근거 문단 %d개 → %s", len(p), out_dir)
 
 

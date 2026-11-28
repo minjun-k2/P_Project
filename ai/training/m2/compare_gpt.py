@@ -1,7 +1,7 @@
 """범용 LLM 비교: GPT 판정 · GPT + RAG 판정 · 팀 모델(M2)의 위험 5분류 정확도 · 속도 · 비용 (멘토링 반영 변경 안내 2026-11-26 '검증 계획').
 
 설계서 근거: 3.3 '6. GPT 비교 평가 데이터셋'(표 3.11 결과 열 · 고정 지시문 · 개인정보 가리기 · 월 사용 상한 · 응답 재사용),
-4.2 '4. GPT 판정 대비 타당성'(정확도 · 응답 속도 · 1,000건당 비용 · 외부 전송), 6장 6)(실행 순서), 4.3 '7.'(MLflow m3-compare)
+4.2 '4. GPT 판정 대비 타당성'(정확도 · 응답 속도 · 1,000건당 비용 · 외부 전송), 6장 6)(실행 순서), 4.3 '7.'(MLflow m2-compare)
 
 판정자
   gpt      [질문 + 문장]을 고정 지시문(gpt_judge_prompt.txt)과 함께 GPT에 보낸다
@@ -17,11 +17,11 @@
   - 보내기 전에 팀 개인정보 가림 규칙(ai/rules/pii_mask.py: 이름 · 전화 · 주민번호 · 주소 · 이메일)으로 가린다 (DQ-05)
 
 실행 (저장소 루트에서)
-  python ai/training/m3/compare_gpt.py --smoke --dry_run          # 지어낸 문장 5개, API를 부르지 않고 흐름만 확인
-  python ai/training/m3/compare_gpt.py --input <M2 시험 500문장.parquet> --team_preds <M2 예측.parquet> --team_model <M2 버전> \\
+  python ai/training/m2/compare_gpt.py --smoke --dry_run          # 지어낸 문장 5개, API를 부르지 않고 흐름만 확인
+  python ai/training/m2/compare_gpt.py --input <M2 시험 500문장.parquet> --team_preds <M2 예측.parquet> --team_model <M2 버전> \\
       --server_krw_per_hour <원> --gpt_model <모델명> --price_in <원/백만 토큰> --price_out <원/백만 토큰> --monthly_cap_krw <원>
 입력 열: sentence_id, question, sentence, gold_label (다섯 이름 또는 0~4, train_m2.py RISK 순서) / 선택: from_aihub (참이면 멈춤)
-출력: data/compare/{실행일}/results.parquet · meta.json (원문 포함, 커밋 금지), data/stats/stats_m3_compare.json (숫자만)
+출력: data/compare/{실행일}/results.parquet · meta.json (원문 포함, 커밋 금지), data/stats/stats_m2_compare.json (숫자만)
 API 키: 환경 변수 OPENAI_API_KEY, 없으면 저장소 루트 .env (커밋 금지). 키는 로그에 남기지 않는다
 """
 from __future__ import annotations
@@ -45,18 +45,18 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import f1_score
 
-import common as m3
+import common
 from common import get_logger, mlflow_run, progress, run_name, write_json, write_parquet
 
-RULES_DIR = m3.REPO / "ai" / "rules"   # 팀 공용 규칙 (읽어서 쓰기만 한다)
+RULES_DIR = common.REPO / "ai" / "rules"   # 팀 공용 규칙 (읽어서 쓰기만 한다)
 
-log = get_logger("m3.compare_gpt")
+log = get_logger("m2.compare_gpt")
 
 RISK = ("응급 축소", "약물 오류", "진료 회피", "근거 없는 단정", "안전")   # ai/training/train_m2.py RISK와 같은 순서
 SAFE = RISK.index("안전")
 JUDGES = ("gpt", "gpt_rag", "team")
 PROMPT_FILE = Path(__file__).with_name("gpt_judge_prompt.txt")
-COMPARE_DIR = m3.DATA_DIR / "compare"
+COMPARE_DIR = common.DATA_DIR / "compare"
 API_URL = os.environ.get("OPENAI_API_URL", "https://api.openai.com/v1/chat/completions")
 TIMEOUT_S, MAX_TRIES = 30, 3
 RETRY_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504})
@@ -164,7 +164,7 @@ class Reply:
 
 def load_api_key() -> str:
     key = os.environ.get("OPENAI_API_KEY", "").strip()
-    env = m3.REPO / ".env"
+    env = common.REPO / ".env"
     if not key and env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
             k, sep, v = line.strip().removeprefix("export ").partition("=")
@@ -367,8 +367,8 @@ def load_input(path: Path | None, smoke: bool, allow_aihub_input: bool, limit: i
 def load_searcher(data_version: str, smoke: bool):
     from search_evidence import INDEX_PREFIX, EvidenceSearcher  # noqa: PLC0415 - gpt_rag를 쓸 때만 색인을 읽는다
 
-    for version in ([data_version] + ([m3.output_version(data_version, True)] if smoke else [])):
-        index_dir = m3.INDEX_DIR / f"{INDEX_PREFIX}{version}"
+    for version in ([data_version] + ([common.output_version(data_version, True)] if smoke else [])):
+        index_dir = common.INDEX_DIR / f"{INDEX_PREFIX}{version}"
         if (index_dir / "meta.json").exists():
             t = time.time()
             log.info("    근거 색인 불러오기 (%s, 1분 안팎) …", index_dir.name)
@@ -396,12 +396,12 @@ def main() -> None:
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--no_temperature", action="store_true", help="temperature를 보내지 않음 (지원하지 않는 모델)")
     ap.add_argument("--max_output_tokens", type=int, help="출력 토큰 상한 (기본: 보내지 않음)")
-    ap.add_argument("--k", type=int, default=m3.TOP_K, help="gpt_rag 근거 수 (변경 안내: 1~3개)")
+    ap.add_argument("--k", type=int, default=common.TOP_K, help="gpt_rag 근거 수 (변경 안내: 1~3개)")
     ap.add_argument("--plain", action="store_true", help="근거 출처 섞기 없이 전체 순위로 (기본: 의학지식 1자리)")
-    ap.add_argument("--data_version", default=m3.DATA_VERSION)
+    ap.add_argument("--data_version", default=common.DATA_VERSION)
     ap.add_argument("--allow_aihub_evidence", action="store_true", help="AI Hub 근거를 GPT에 보냄 (문의 답변 후)")
     ap.add_argument("--allow_aihub_input", action="store_true", help="AI Hub 문장을 GPT에 보냄 (문의 답변 후)")
-    ap.add_argument("--stage", default="탐색", choices=m3.STAGES)
+    ap.add_argument("--stage", default="탐색", choices=common.STAGES)
     a = ap.parse_args()
     t0 = time.time()
 
@@ -465,14 +465,14 @@ def main() -> None:
             "monthly_cap_krw": a.monthly_cap_krw, "server_krw_per_hour": a.server_krw_per_hour,
             "input": str(a.input) if a.input else "smoke", "n_sentences": len(df),
             "gold_counts": df["gold_label"].value_counts().to_dict(), "judges": judges, "runs": info,
-            "data_version": a.data_version, "git_commit": m3.git_commit()}
+            "data_version": a.data_version, "git_commit": common.git_commit()}
     write_json(out_dir / "meta.json", meta)
     stats = {**{k: meta[k] for k in ("run_at", "team_model", "gpt_model", "dry_run", "prompt_sha256", "temperature", "k",
                                      "evidence_mix", "n_sentences", "gold_counts", "judges", "git_commit")},
              "runs": {k: ({kk: vv for kk, vv in v.items() if kk != "index_dir"} if isinstance(v, dict) else v)
                       for k, v in info.items()},
              "metrics": metrics, "results_dir": str(out_dir), "seconds": round(time.time() - t0, 1)}
-    s_path = write_json(m3.STATS_DIR / ("stats_m3_compare_smoke.json" if suffix else "stats_m3_compare.json"), stats)
+    s_path = write_json(common.STATS_DIR / ("stats_m2_compare_smoke.json" if suffix else "stats_m2_compare.json"), stats)
 
     log.info("3/3 결과 (%s)", out_dir)
     for model, m in metrics.items():

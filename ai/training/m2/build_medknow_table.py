@@ -10,7 +10,7 @@
         python ai/collector/build_tables.py medknow
 
 실행 (저장소 루트에서)
-  python ai/training/m3/build_medknow_table.py
+  python ai/training/m2/build_medknow_table.py
 출력: data/interim/medknow_docs.parquet · medknow_qa.parquet (원문 포함, 커밋 금지. build_tables.py와 같음)
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 from common import REPO, get_logger
 
-log = get_logger("m3.build_medknow_table")
+log = get_logger("m2.build_medknow_table")
 COLLECTOR = REPO / "ai" / "collector"
 
 

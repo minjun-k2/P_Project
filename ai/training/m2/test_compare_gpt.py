@@ -1,6 +1,6 @@
 """compare_gpt.py 점검 (문장은 모두 지어낸 것. GPT를 실제로 부르지 않는다).
 
-    pytest ai/training/m3/test_compare_gpt.py
+    pytest ai/training/m2/test_compare_gpt.py
 """
 import io
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 import compare_gpt as cg  # noqa: E402
 from compare_gpt import RISK, GPTJudge, MonthlyCapReached, Prompt, mask_pii, parse_label, summarize, team_rows, to_label  # noqa: E402
 

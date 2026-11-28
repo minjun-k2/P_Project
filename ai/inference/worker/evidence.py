@@ -1,8 +1,8 @@
 """BM25 근거 검색 연결 (내부 API 초안 11/27판 4-2절 evidence).
 
-임경섭의 ai/training/m3/search_evidence.py(EvidenceSearcher)를 그대로 불러 쓴다. 워커·M2 학습 데이터·GPT 비교가 같은
+임경섭의 ai/training/m2/search_evidence.py(EvidenceSearcher)를 그대로 불러 쓴다. 워커·M2 학습 데이터·GPT 비교가 같은
 검색 코드를 써야 학습 때와 서비스 때 근거가 같기 때문이다. 색인 폴더는 search_evidence.py build가 만든 것
-(data/index/m3/evidence-<버전>/, 원문 포함이라 커밋 금지 → Cloud Storage).
+(data/index/m2/evidence-<버전>/, 원문 포함이라 커밋 금지 → Cloud Storage).
 
 - 문장마다 상위 k개(기본 3, 의학지식 1자리 먼저)를 찾고, 근거 없음 기준(색인 meta.json의 no_evidence_score) 이상만 남긴다
 - 남은 근거가 없으면 verdict=NOT_FOUND. 있으면 verdict는 판정 모델(v0.8 M2 근거 일치 보조 헤드)이 정하고, 그 전엔 null
@@ -16,7 +16,7 @@ from typing import Dict, List, Sequence
 
 from .engines.base import ModelLoadError
 
-M3_DIR = Path(__file__).resolve().parents[2] / "training" / "m3"
+M3_DIR = Path(__file__).resolve().parents[2] / "training" / "m2"
 
 
 class EvidenceIndex:

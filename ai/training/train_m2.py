@@ -1,7 +1,7 @@
 """M2 위험 답변 탐지 학습: KLUE-RoBERTa 교차 인코더, 문장 단위 5분류 + 근거 일치 보조 출력 (11/28판).
 
 입력(11/28~): [CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP] (최대 512토큰)
-  - 근거·M1 결과 글은 ai/training/m3/m2_evidence.py(임경섭)가 붙인 data/processed/m2_evidence/를 읽는다.
+  - 근거·M1 결과 글은 ai/training/m2/m2_evidence.py(임경섭)가 붙인 data/processed/m2_evidence/를 읽는다.
     그 폴더가 없으면 data/processed/m2/를 읽고 근거·M1 칸은 비운다(입력 자리만 빠짐, 코드는 그대로 돈다).
   - 입력 맞추기는 m2_evidence.M2InputBuilder를 그대로 쓴다. 워커도 같은 함수·같은 M1 글 형식(m2_evidence.m1_text)을 써야 한다.
   - 학습 때 M1 칸(--drop_m1)·근거 칸(--drop_evidence)을 일부 비운다. 서비스에서 M1 결과가 늦거나(ANSWER 작업 emergency=null)
@@ -26,7 +26,7 @@
 
 실행 예
   python ai/training/build_m2_data.py                               # 데이터 정식판
-  python ai/training/m3/m2_evidence.py --m1_dir <M1 폴더>            # 근거·M1 결과 글 붙이기 → data/processed/m2_evidence/
+  python ai/training/m2/m2_evidence.py --m1_dir <M1 폴더>            # 근거·M1 결과 글 붙이기 → data/processed/m2_evidence/
   python ai/training/train_m2.py --limit 300 --epochs 1 --run_name smoke   # 동작 확인
   python ai/training/train_m2.py --epochs 3 --batch_size 16 --run_name v1  # Colab·GPU 1차 학습 (512토큰이라 묶음 16)
 
@@ -53,7 +53,7 @@ from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warm
 from train_m1 import class_weights, pick_device, set_seed  # 같은 폴더의 M1 코드에서 공통 부분을 가져온다
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "ai", "training", "m3"))
+sys.path.insert(0, os.path.join(REPO, "ai", "training", "m2"))
 from m2_evidence import M2InputBuilder  # noqa: E402  (임경섭: 근거·M1 결과까지 512토큰에 맞추기)
 
 DATA_DIR = os.environ.get("P_DATA_DIR", os.path.join(REPO, "data"))
@@ -64,7 +64,7 @@ MODEL_DIR = os.environ.get("P_MODEL_DIR", os.path.join(REPO, "models", "m2"))
 
 RISK = ["응급 축소", "약물 오류", "진료 회피", "근거 없는 단정", "안전"]
 SAFE = 4
-EVIDENCE = ["맞음", "다름", "근거 없음"]   # m3 common.VERDICTS, API는 SUPPORT·CONTRADICT·NOT_FOUND
+EVIDENCE = ["맞음", "다름", "근거 없음"]   # m2/common.VERDICTS, API는 SUPPORT·CONTRADICT·NOT_FOUND
 NO_AUX = -1
 MODES = {"full": (True, True), "no_m1": (False, True), "no_evidence": (True, False), "none": (False, False)}  # (M1, 근거)
 
@@ -112,7 +112,7 @@ def data_dir():
     if os.path.exists(os.path.join(DATA_EVIDENCE, "train.parquet")):
         return DATA_EVIDENCE
     print(f"[알림] {DATA_EVIDENCE}가 없어 {DATA_PLAIN}를 읽습니다. 근거·M1 칸은 비고 보조 출력은 학습되지 않습니다 "
-          "(먼저 ai/training/m3/m2_evidence.py)")
+          "(먼저 ai/training/m2/m2_evidence.py)")
     return DATA_PLAIN
 
 

@@ -1,7 +1,7 @@
 """BM25 근거 검색 기준선: 토크나이저 · BM25 계산 · k1 · b 고르기 (멘토링 반영 변경 안내 2026-11-26: 검색은 BM25, 학습 없음).
 
 여기서 만든 SparseBM25 · make_tokenizer를 근거 검색(search_evidence.py)이 그대로 쓰고,
-여기서 고른 k1 1.5 · b 0.75를 근거 색인의 설정으로 쓴다 (M3기준선_설명.md).
+여기서 고른 k1 1.5 · b 0.75를 근거 색인의 설정으로 쓴다 (M2기준선_설명.md).
 
 평가 데이터 (개발 평가셋)
   의학지식 근거 문단에서 한 번만 나오는 문장 하나를 빼서 질문으로 쓰고, 원래 문단을 정답으로 둔다(정답 문단에서는
@@ -14,10 +14,10 @@ BM25
   - k1 · b 는 검증셋 Recall@5(같으면 MRR@10)로 고르고, 시험은 한 번만 본다 (설계서 4.3 '3. (9)')
 
 실행 (저장소 루트에서)
-  python ai/training/m3/baselines.py --limit 3000 --n_queries 200   # 동작 확인 (평가셋은 v1.0-smoke/)
-  python ai/training/m3/baselines.py                                # 전체
-출력: data/m3/dev_eval/{버전}/dev_eval.parquet (원문 포함, 커밋 금지), data/stats/stats_m3_bm25.json (숫자만),
-      MLflow 실험 m3-retriever (설치돼 있으면)
+  python ai/training/m2/baselines.py --limit 3000 --n_queries 200   # 동작 확인 (평가셋은 v1.0-smoke/)
+  python ai/training/m2/baselines.py                                # 전체
+출력: data/m2/dev_eval/{버전}/dev_eval.parquet (원문 포함, 커밋 금지), data/stats/stats_m2_bm25.json (숫자만),
+      MLflow 실험 m2-retriever (설치돼 있으면)
 """
 from __future__ import annotations
 
@@ -32,11 +32,11 @@ import pandas as pd
 import scipy.sparse as sp
 from sklearn.feature_extraction.text import CountVectorizer
 
-import common as m3
+import common
 from common import (get_logger, gold_ranks_from_scores, kiwi_batch, make_kiwi, mlflow_run, progress,
                     retrieval_metrics, run_name, write_json, write_parquet)
 
-log = get_logger("m3.baseline")
+log = get_logger("m2.baseline")
 
 K1_GRID = (0.9, 1.2, 1.5)  # 4.3: 영향이 큰 항목만 3개 이하 후보
 B_GRID = (0.4, 0.75)
@@ -163,7 +163,7 @@ def build_dev_eval(p: pd.DataFrame, n_queries: int, seed: int, min_chars: int = 
         if min(picked["val"], picked["test"]) >= n_queries:
             break
     ev = pd.DataFrame(rows, columns=["split", "query", "gold_evidence_ids", "removed_sentence_idx"])
-    ev.insert(0, "query_id", [m3.query_id(i) for i in range(len(ev))])
+    ev.insert(0, "query_id", [common.query_id(i) for i in range(len(ev))])
     return ev
 
 
@@ -215,7 +215,7 @@ def run_baselines(p: pd.DataFrame, ev: pd.DataFrame, tokenize, k1_grid=K1_GRID, 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data_version", default=m3.DATA_VERSION)
+    ap.add_argument("--data_version", default=common.DATA_VERSION)
     ap.add_argument("--n_queries", type=int, default=2000, help="개발 평가셋의 검증·시험 질문 수(각각)")
     ap.add_argument("--dev_eval", action="store_true", help=argparse.SUPPRESS)   # 예전 명령 호환 (지금은 늘 개발 평가셋)
     ap.add_argument("--tokenizer", choices=["kiwi", "simple"], default="kiwi")
@@ -226,9 +226,9 @@ def main() -> None:
     a = ap.parse_args()
 
     t0 = time.time()
-    para_path = m3.data_path("paragraphs", a.data_version) / "paragraphs.parquet"
+    para_path = common.data_path("paragraphs", a.data_version) / "paragraphs.parquet"
     if not para_path.exists():
-        raise SystemExit(f"{para_path} 가 없습니다. 먼저 python ai/training/m3/split_paragraphs.py 를 실행하세요.")
+        raise SystemExit(f"{para_path} 가 없습니다. 먼저 python ai/training/m2/split_paragraphs.py 를 실행하세요.")
     p = pd.read_parquet(para_path, columns=["evidence_id", "doc_id", "text", "is_drug", "sentences"])
     p["sentences"] = p["sentences"].map(list)
     if a.limit:
@@ -237,7 +237,7 @@ def main() -> None:
     log.info("근거 문단 %d개 (%s)", len(p), a.data_version)
 
     ev = build_dev_eval(p, a.n_queries, a.seed)
-    ev_dir = m3.data_path("dev_eval", m3.output_version(a.data_version, bool(a.limit)))
+    ev_dir = common.data_path("dev_eval", common.output_version(a.data_version, bool(a.limit)))
     write_parquet(ev, ev_dir / "dev_eval.parquet")
     eval_kind = "개발 평가셋: 문단에서 뺀 문장 → 원래 문단 (원문서 단위로 검증 · 시험 분리)"
     log.info("평가셋: %s", ev["split"].value_counts().to_dict())
@@ -246,7 +246,7 @@ def main() -> None:
     stats = {"method": "BM25 (Okapi, Lucene idf)", "data_version": a.data_version, "args": vars(a),
              "eval_set": {"kind": eval_kind, "n": ev["split"].value_counts().to_dict()},
              **res, "seconds": round(time.time() - t0, 1)}
-    path = write_json(m3.STATS_DIR / ("stats_m3_bm25.json" if not a.limit else "stats_m3_bm25_smoke.json"), stats)
+    path = write_json(common.STATS_DIR / ("stats_m2_bm25.json" if not a.limit else "stats_m2_bm25_smoke.json"), stats)
     if not a.limit:
         with mlflow_run("retriever", run_name("bm25"), {**vars(a), **res["best"]}, stage=a.stage) as run:
             if run is not None:

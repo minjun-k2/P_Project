@@ -1,7 +1,7 @@
 """M2 근거 입력 · 근거 일치 보조 라벨 (멘토링 반영 변경 안내 2026-11-26 '바뀐 처리 흐름 4~5', 역할: 임경섭).
 
 새 M2는 [질문 + 문장 + 근거 + M1 결과]를 함께 읽고 위험 5분류 확률과 근거 일치 보조 출력(맞음 · 다름 · 근거 없음)을 낸다.
-이 파일은 그 입력과 보조 라벨을 만든다. M2 모델 학습 코드(ai/training/train_m2.py)는 고치지 않고, 여기 결과를 읽어 쓰면 된다.
+이 파일은 그 입력과 보조 라벨을 만들고, M2 학습(ai/training/train_m2.py)과 워커가 같은 함수(m1_text · M2InputBuilder)를 쓴다.
 
 1. 근거 붙이기 (attach_evidence)
    문장마다 search_evidence.EvidenceSearcher로 근거 3개(기본 출처 섞기: 의학지식 1자리)를 찾고, 근거 없음 기준 미만은 뺀다.
@@ -10,23 +10,28 @@
 2. 근거 일치 보조 라벨 (evidence_label) — 0 맞음 · 1 다름 · 2 근거 없음 (common.VERDICTS 순서)
    - 근거 없음 기준을 넘는 근거가 하나도 없으면 2 근거 없음
    - 위험 변형 문장(role = risk)은 1 다름: 의료진 답변을 위험하게 바꾼 문장이라 같은 질환의 의료진 답변 · 의학지식과 어긋난다
+   - 짝 변형 문장(role = pair)도 1 다름: 같은 위험 변형 문장을 M1 낮은 질문에 붙여 위험 5분류 정답만 안전(4)으로 둔 것이라,
+     문장 내용이 의학지식과 어긋나는 건 같다. 위험 여부는 질문 · M1이 정하고, 근거 일치는 문장 내용만 본다
    - 의료진 답변 원래 문장(role = original · context)은 0 맞음: 같은 질환의 다른 의료진 답변 · 의학지식과 같은 쪽이다
    - role이 없는 문장(실제 AI 답변 시험지 등)은 -1(보조 손실에서 뺌)
    사람이 근거를 하나하나 확인한 라벨이 아니라 만든 방식에서 나온 약한 라벨이다. 주 출력(위험 5분류)을 돕는 보조 손실용이다.
 3. M1 결과 (선택, --m1_dir)
    M1 모델 폴더(ai/training/export_m1_baseline.py와 같은 형식: meta.json 해시 확인 → m1_urgency.joblib)로 질문의
-   응급도 3단계 확률을 구해 'M1 즉시 119 87% · …' 글로 붙인다. 폴더를 주지 않으면 M1 칸은 비운다.
+   응급도 3단계 확률을 구해 'M1 즉시 119 87% · 빠른 진료 10% · 일반 3%'(확률 큰 순서, train_m2.py labels.json 형식) 글로
+   붙인다(m1_text). 입력 키는 내부 API의 emergency.probs(IMMEDIATE_119 · URGENT_CARE · GENERAL)와 같아, 워커는 받은 probs를
+   그대로 넣으면 학습과 같은 글이 나온다.
+   폴더를 주지 않으면 M1 칸은 비운다.
 4. 입력 만들기 (M2InputBuilder) — KLUE-RoBERTa 512토큰 안에 맞춘다(변경 안내: 근거 하나 100토큰 이하)
    [CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP]
    문장은 128토큰, M1 결과는 32토큰까지. 질문은 남는 자리만큼 넣되 64토큰보다 적게 남으면 마지막 근거부터 뺀다.
 
 실행 (저장소 루트에서)
-  python ai/training/m3/m2_evidence.py --smoke                           # 지어낸 문장 6개로 흐름 확인
-  python ai/training/m3/m2_evidence.py [--m1_dir data/models/m1/<빌드키>]  # data/processed/m2/{train,valid,test}
-입력: data/processed/m2/{split}.parquet (question, sentence, label, 선택: role · answer_key — build_m2_draft.py와 같은 형식)
-      data/index/m3/evidence-{버전}/ (search_evidence.py build)
+  python ai/training/m2/m2_evidence.py --smoke                           # 지어낸 문장 6개로 흐름 확인
+  python ai/training/m2/m2_evidence.py [--m1_dir data/models/m1/<빌드키>]  # data/processed/m2/{train,valid,test}
+입력: data/processed/m2/{split}.parquet (question, sentence, label, 선택: role · answer_key — build_m2_data.py 정식판, 임시판과 같은 열)
+      data/index/m2/evidence-{버전}/ (search_evidence.py build)
 출력: data/processed/m2_evidence/{split}.parquet (원래 열 + evidence_ids · evidence_texts · evidence_sources ·
-      evidence_scores · evidence_label · m1_text, 원문 포함 · 커밋 금지) · meta.json, data/stats/stats_m3_m2_evidence.json
+      evidence_scores · evidence_label · m1_text, 원문 포함 · 커밋 금지) · meta.json, data/stats/stats_m2_evidence_input.json
 
 학습 코드에서 쓰기
   from m2_evidence import M2InputBuilder
@@ -48,17 +53,18 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-import common as m3
+import common
 from common import get_logger, progress, write_json, write_parquet
 
-log = get_logger("m3.m2_evidence")
+log = get_logger("m2.m2_evidence")
 
-SUPPORT, CONTRADICT, NOT_FOUND = m3.LABEL_SUPPORTED, m3.LABEL_CONTRADICTED, m3.LABEL_NO_EVIDENCE   # 맞음 · 다름 · 근거 없음
+SUPPORT, CONTRADICT, NOT_FOUND = common.LABEL_SUPPORTED, common.LABEL_CONTRADICTED, common.LABEL_NO_EVIDENCE   # 맞음 · 다름 · 근거 없음
 UNLABELED = -1                                                # 보조 손실에서 뺄 문장
 API_VERDICT = {SUPPORT: "SUPPORT", CONTRADICT: "CONTRADICT", NOT_FOUND: "NOT_FOUND"}   # 워커 engines/base.py VERDICTS
 SAFE = 4                                                      # train_m2.py RISK: 4 = 안전
-RISK_ROLES, SOURCE_ROLES = {"risk"}, {"original", "context"}  # build_m2_draft.py role
-SRC_DIR = m3.DATA_DIR / "processed" / "m2"
+RISK_ROLES, SOURCE_ROLES = {"risk"}, {"original", "context"}  # build_m2_data.py role
+PAIR_ROLES = {"pair"}                                         # 짝 변형: 위험 변형 문장을 M1 낮은 질문에 붙여 정답만 안전
+SRC_DIR = common.DATA_DIR / "processed" / "m2"
 OUT_NAME = "m2_evidence"
 SPLITS = ("train", "valid", "test")
 EVIDENCE_COLUMNS = ["evidence_ids", "evidence_texts", "evidence_sources", "evidence_scores", "evidence_label", "m1_text"]
@@ -86,14 +92,14 @@ def evidence_label(role: Any, label: Any, n_evidence: int) -> int:
     """근거 일치 보조 라벨 (맨 위 설명 2). 근거가 없으면 근거 없음, 위험 변형은 다름, 원래 의료진 답변 문장은 맞음."""
     if n_evidence == 0:
         return NOT_FOUND
-    if role in RISK_ROLES and label != SAFE:
+    if (role in RISK_ROLES and label != SAFE) or role in PAIR_ROLES:
         return CONTRADICT
     if role in SOURCE_ROLES:
         return SUPPORT
     return UNLABELED
 
 
-def attach_evidence(df: pd.DataFrame, searcher, k: int = m3.TOP_K, plain: bool = False) -> pd.DataFrame:
+def attach_evidence(df: pd.DataFrame, searcher, k: int = common.TOP_K, plain: bool = False) -> pd.DataFrame:
     """문장마다 근거를 붙이고 보조 라벨을 단다. 원래 열은 그대로 두고 EVIDENCE_COLUMNS(m1_text 빼고)를 더한다."""
     groups = [question_group(x) for x in df["answer_key"]] if "answer_key" in df.columns else None
     hits = searcher.search(df["sentence"].astype(str).tolist(), k=k, exclude=groups,
@@ -130,7 +136,11 @@ class M1Scorer:
         import joblib  # noqa: PLC0415 - M1을 쓸 때만
 
         self.model = joblib.load(model_dir / "m1_urgency.joblib")
-        self.classes = [str(c) for c in self.model.classes_]
+        level_of = meta.get("labels", {}).get("urgency", {})            # '즉시 119' → 'IMMEDIATE_119'
+        self.levels = [level_of.get(str(c), str(c)) for c in self.model.classes_]
+        unknown = set(self.levels) - set(M1_LEVEL_TEXT)
+        if unknown:
+            raise SystemExit(f"[704] M1 라벨을 API 응급도 키로 바꿀 수 없습니다: {sorted(unknown)}")
         self.version = meta.get("build_key") or model_dir.name
 
     def scores(self, questions: Sequence[str], batch: int = 2048) -> np.ndarray:
@@ -138,18 +148,31 @@ class M1Scorer:
         out = []
         for s in progress(range(0, len(qs), batch), desc="M1 응급도", unit="묶음", disable=len(qs) < batch * 2):
             out.append(self.model.predict_proba(qs[s:s + batch]))
-        return np.vstack(out) if out else np.zeros((0, len(self.classes)))
+        return np.vstack(out) if out else np.zeros((0, len(self.levels)))
+
+    def probs(self, questions: Sequence[str]) -> list[dict[str, float]]:
+        """질문마다 {'IMMEDIATE_119': p, 'URGENT_CARE': p, 'GENERAL': p} (워커 emergency.probs와 같은 모양)"""
+        uniq = list(dict.fromkeys(q or "" for q in questions))   # 같은 질문은 한 번만 계산
+        by_q = {q: dict(zip(self.levels, map(float, p))) for q, p in zip(uniq, self.scores(uniq))}
+        return [by_q[q or ""] for q in questions]
 
     def texts(self, questions: Sequence[str]) -> list[str]:
-        """'M1 즉시 119 87% · 응급실 10% · 일반 3%' (확률이 큰 순서)"""
-        uniq = list(dict.fromkeys(q or "" for q in questions))   # 같은 질문은 한 번만 계산
-        probs = dict(zip(uniq, self.scores(uniq)))
-        return [m1_text(self.classes, probs[q or ""]) for q in questions]
+        return [m1_text(p) for p in self.probs(questions)]
 
 
-def m1_text(classes: Sequence[str], probs: Sequence[float]) -> str:
-    order = np.argsort(-np.asarray(probs, dtype=float), kind="stable")
-    return "M1 " + " · ".join(f"{classes[i]} {round(100 * float(probs[i]))}%" for i in order)
+M1_LEVEL_TEXT = {"IMMEDIATE_119": "즉시 119", "URGENT_CARE": "빠른 진료", "GENERAL": "일반"}   # 워커 engines/base.py LEVELS 순서
+
+
+def m1_text(probs: dict[str, float] | None) -> str:
+    """M1 응급도 확률(내부 API emergency.probs) → 'M1 즉시 119 87% · 빠른 진료 10% · 일반 3%' (train_m2.py labels.json 형식).
+
+    확률이 큰 순서로 적고, 같으면 LEVELS 순서를 따른다(학습과 워커가 같은 글을 만들게). 확률이 없으면 빈 글(M1 자리 빠짐).
+    """
+    if not probs:
+        return ""
+    p = {k: float(probs.get(k, 0.0)) for k in M1_LEVEL_TEXT}
+    order = sorted(M1_LEVEL_TEXT, key=lambda k: -p[k])      # sorted는 안정 정렬 → 같은 확률은 LEVELS 순서
+    return "M1 " + " · ".join(f"{M1_LEVEL_TEXT[k]} {round(100 * p[k])}%" for k in order)
 
 
 # ---------------------------------------------------------------- 4. 입력 만들기
@@ -158,8 +181,8 @@ class M2InputBuilder:
     """[CLS] 질문 [SEP] 문장 [SEP] 근거… [SEP] M1 결과 [SEP] 를 max_len 안에 맞춘다 (맨 위 설명 4)."""
     tokenizer: Any
     max_len: int = 512
-    max_sentence: int = m3.MAX_CLAIM_TOKENS     # 128
-    max_evidence: int = m3.MAX_EVIDENCE_TOKENS  # 100
+    max_sentence: int = common.MAX_CLAIM_TOKENS     # 128
+    max_evidence: int = common.MAX_EVIDENCE_TOKENS  # 100
     max_m1: int = 32
     min_question: int = 64
 
@@ -250,8 +273,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--src", type=Path, default=SRC_DIR, help="M2 데이터 폴더 ({split}.parquet)")
     ap.add_argument("--splits", nargs="+", default=list(SPLITS))
-    ap.add_argument("--data_version", default=m3.DATA_VERSION, help="근거 색인 버전 (data/index/m3/evidence-{버전})")
-    ap.add_argument("--k", type=int, default=m3.TOP_K, help="변경 안내: 근거 1~3개")
+    ap.add_argument("--data_version", default=common.DATA_VERSION, help="근거 색인 버전 (data/index/m2/evidence-{버전})")
+    ap.add_argument("--k", type=int, default=common.TOP_K, help="변경 안내: 근거 1~3개")
     ap.add_argument("--plain", action="store_true", help="근거 출처 섞기 없이 전체 순위로 (기본: 의학지식 1자리)")
     ap.add_argument("--m1_dir", type=Path, help="M1 모델 폴더 (meta.json + m1_urgency.joblib). 없으면 M1 칸은 비움")
     ap.add_argument("--tokenizer", default="klue/roberta-base", help="입력 길이 확인용. 'none'이면 건너뜀")
@@ -265,11 +288,11 @@ def main() -> None:
 
     from search_evidence import INDEX_PREFIX, EvidenceSearcher  # noqa: PLC0415
 
-    index_dir = next((m3.INDEX_DIR / f"{INDEX_PREFIX}{v}" for v in
-                      [a.data_version] + ([m3.output_version(a.data_version, True)] if smoke else [])
-                      if (m3.INDEX_DIR / f"{INDEX_PREFIX}{v}" / "meta.json").exists()), None)
+    index_dir = next((common.INDEX_DIR / f"{INDEX_PREFIX}{v}" for v in
+                      [a.data_version] + ([common.output_version(a.data_version, True)] if smoke else [])
+                      if (common.INDEX_DIR / f"{INDEX_PREFIX}{v}" / "meta.json").exists()), None)
     if index_dir is None:
-        raise SystemExit("근거 색인이 없습니다. 먼저 python ai/training/m3/search_evidence.py build")
+        raise SystemExit("근거 색인이 없습니다. 먼저 python ai/training/m2/search_evidence.py build")
     log.info("1/4 근거 색인 불러오기 (%s, 1분 안팎) …", index_dir.name)
     searcher = EvidenceSearcher.load(index_dir, workers=a.workers)
     log.info("    근거 %d개, 근거 없음 기준 %.2f, 출처 섞기 %s", len(searcher.ev), searcher.no_evidence_score,
@@ -291,7 +314,7 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - 길이 확인은 선택. 없으면 숫자만 빠진다
             log.warning("토크나이저를 못 불러 입력 길이 확인을 건너뜁니다 (%s: %s)", type(e).__name__, e)
 
-    out_dir = m3.DATA_DIR / "processed" / (OUT_NAME + (m3.SMOKE_SUFFIX if smoke else ""))
+    out_dir = common.DATA_DIR / "processed" / (OUT_NAME + (common.SMOKE_SUFFIX if smoke else ""))
     stats: dict[str, Any] = {"index_version": searcher.meta.get("index_version", index_dir.name),
                              "no_evidence_score": searcher.no_evidence_score, "evidence_mix": not a.plain, "k": a.k,
                              "m1_model": m1.version if m1 else None, "splits": {}}
@@ -322,10 +345,10 @@ def main() -> None:
 
     log.info("4/4 저장")
     stats["seconds"] = round(time.time() - t0, 1)
-    write_json(out_dir / "meta.json", {**stats, "source_dir": str(a.src), "labels": list(m3.VERDICTS),
+    write_json(out_dir / "meta.json", {**stats, "source_dir": str(a.src), "labels": list(common.VERDICTS),
                                        "input_format": "[CLS] 질문 [SEP] 문장 [SEP] 근거… [SEP] M1 결과 [SEP]",
-                                       "max_len": a.max_len, "git_commit": m3.git_commit()})
-    s_path = write_json(m3.STATS_DIR / ("stats_m3_m2_evidence_smoke.json" if smoke else "stats_m3_m2_evidence.json"),
+                                       "max_len": a.max_len, "git_commit": common.git_commit()})
+    s_path = write_json(common.STATS_DIR / ("stats_m2_evidence_input_smoke.json" if smoke else "stats_m2_evidence_input.json"),
                         stats)
     log.info("끝 → %s, 숫자 → %s (%.0f초)", out_dir, s_path, stats["seconds"])
 

@@ -5,7 +5,7 @@ python-dotenv>=1.0,<2
 scikit-learn==1.5.2
 joblib>=1.3
 kiwipiepy==0.25.1
-# BM25 근거 검색 (ai/training/m3/search_evidence.py, WORKER_INDEX_DIR를 줄 때). 버전은 ai/training/m3/requirements.txt와 같게
+# BM25 근거 검색 (ai/training/m2/search_evidence.py, WORKER_INDEX_DIR를 줄 때). 버전은 ai/training/m2/requirements.txt와 같게
 numpy==2.0.2
 pandas==2.3.3
 pyarrow==21.0.0

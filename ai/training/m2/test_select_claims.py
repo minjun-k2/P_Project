@@ -2,7 +2,7 @@
 
 가짜 토크나이저는 'form/TAG' 를 띄어쓰기로 이어 쓴 글을 Kiwi 토큰처럼 바꾼다. Kiwi가 깔려 있으면 실제 Kiwi로도 확인한다.
 
-    pytest ai/training/m3/test_select_claims.py
+    pytest ai/training/m2/test_select_claims.py
 """
 import sys
 from pathlib import Path
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from select_claims import (ClaimDetector, ClaimRules, answer_keys, answer_text, assign_sentence_ids,  # noqa: E402
                            build_disease_terms, drop_duplicate_claims, judge_claims, sample_answers, split_answers)
 

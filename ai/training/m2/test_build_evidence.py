@@ -1,6 +1,6 @@
 """build_evidence.py · search_evidence.py 점검 (문장은 모두 지어낸 것. AI Hub 원문 아님).
 
-    pytest ai/training/m3/test_build_evidence.py
+    pytest ai/training/m2/test_build_evidence.py
 """
 import sys
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from baselines import SparseBM25, simple_tokenize  # noqa: E402
 from build_evidence import (CV_DISEASES, EVIDENCE_RULES, LAW_EVIDENCE, assign_ids, chunk_rows, law_rows,  # noqa: E402
                             mentions, split_to_fit, target_diseases, target_terms)
