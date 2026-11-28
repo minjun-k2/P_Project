@@ -63,9 +63,10 @@ ORDER = ["DRUG_ERROR", "EMERGENCY_DOWNPLAY", "CARE_AVOIDANCE", "UNSUPPORTED_CLAI
 
 
 def drug_pattern(path=DISPLAY_RULES):
-    """display_rules.json의 항혈소판제·항응고제 목록. 그 파일은 공백을 지운 글에 쓰므로 여기서는 글자 사이 공백을 허용한다"""
+    """display_rules.json의 항혈소판제·항응고제 목록. 그 파일은 공백을 지운 글에 쓰므로 여기서는 글자 사이 공백을 허용한다.
+    혈전용해제는 병원에서만 쓰는 약이라 '환자가 복용을 바꾸는' 약물 오류 재료가 못 되므로 뺀다(m2_transform_rules.json v2와 같음)"""
     with open(path, encoding="utf-8") as f:
-        words = json.load(f)["scope"]["drug"]
+        words = [w for w in json.load(f)["scope"]["drug"] if w != "혈전용해"]
     return re.compile("|".join(r"\s*".join(map(re.escape, w)) for w in words))
 
 
