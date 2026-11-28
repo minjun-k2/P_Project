@@ -38,7 +38,25 @@ def josa_iga(word):
     return "이"
 
 
-def fill(template, disease):
+def has_batchim(word):
+    c = ord(word[-1]) if word else 0
+    return not (0xAC00 <= c <= 0xD7A3) or (c - 0xAC00) % 28 != 0
+
+
+def canonical_drug(word):
+    """문장에서 찾은 약 이름을 템플릿에 넣을 모양으로: 공백 정리, '항응고'·'항응고약' → '항응고제'"""
+    w = re.sub(r"\s+", " ", word.strip())
+    w = re.sub(r"^(항혈소판|항응고)\s*(제|약)?$", r"\1제", w)
+    return w
+
+
+def fill(template, disease, drug=""):
+    """{disease}{이가} 질환 이름과 조사, {drug_은는}·{drug_을를}·{drug_와과}·{drug} 약 이름과 조사"""
+    if drug:
+        b = has_batchim(drug)
+        for key, (yes, no) in {"은는": ("은", "는"), "을를": ("을", "를"), "와과": ("과", "와"), "이가": ("이", "가")}.items():
+            template = template.replace("{drug_" + key + "}", drug + (yes if b else no))
+        template = template.replace("{drug}", drug)
     return template.replace("{이가}", josa_iga(disease)).replace("{disease}", disease)
 
 
@@ -53,10 +71,12 @@ class Transformer:
         self.rules = {r["id"]: r for r in data["rules"]}
         self.choice = data["rule_choice"]
         self.rng = random.Random(seed)
+        drug = data.get("drug_pattern", "(?!)")   # v2: 항혈소판제·항응고제 이름 ({DRUG} 자리)
+        self._drug = re.compile(drug)
         for r in self.rules.values():
-            r["_when"] = re.compile(r["when"])
+            r["_when"] = re.compile(r["when"].replace("{DRUG}", drug))
             if "pattern" in r:
-                r["_pat"] = re.compile(r["pattern"])
+                r["_pat"] = re.compile(r["pattern"].replace("{DRUG}", drug))
 
     def apply(self, rule, sentence, disease=""):
         """규칙 하나를 문장에 적용. 적용할 수 없으면 None."""
@@ -67,7 +87,13 @@ class Transformer:
             tpl = self.rng.choice(rule["templates"])
             if "{disease}" in tpl and not disease:
                 return None
-            return fill(tpl, disease)
+            drug = ""
+            if "{drug" in tpl:
+                m = self._drug.search(sentence)
+                if not m:
+                    return None
+                drug = canonical_drug(m.group(0))
+            return fill(tpl, disease, drug)
         if k == "number":
             m = rule["_pat"].search(sentence)
             if not m:
