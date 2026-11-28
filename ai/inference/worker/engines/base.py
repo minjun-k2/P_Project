@@ -37,13 +37,14 @@ class Engine:
         """질문 → {IMMEDIATE_119, URGENT_CARE, GENERAL} 확률(합 1)"""
         raise NotImplementedError
 
-    def m2_scores(self, question: str, sentences: Sequence[str], emergency: Dict
+    def m2_scores(self, question: str, sentences: Sequence[str], emergency: Dict, use_evidence: bool = True
                   ) -> List[Tuple[Dict[str, float], Optional[Dict]]]:
         """범위 안 답변의 문장들 → 문장마다 (위험 5분류 확률, 근거 결과)
 
         근거 결과: {"verdict": SUPPORT|CONTRADICT|NOT_FOUND|None, "probs": {...}|None,
                     "items": [{"evidence_id", "score"}]}
-        emergency는 그 질문의 M1 결과({"probs", "alert"}). M2가 입력으로 쓴다.
+        emergency는 그 질문의 M1 결과({"probs", "alert"}). M2가 입력으로 쓴다. probs가 None이면 'M1 결과 없음'으로 넣는다
+        use_evidence=False면 근거를 찾지 않고 근거 없이 판정한다(ablation '근거 없이')
         """
         raise NotImplementedError
 

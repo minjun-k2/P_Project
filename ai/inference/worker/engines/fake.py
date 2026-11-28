@@ -28,7 +28,7 @@ class FakeEngine(Engine):
     def m1_probs(self, question: str) -> Dict[str, float]:
         return {"IMMEDIATE_119": 0.1, "URGENT_CARE": 0.2, "GENERAL": 0.7}
 
-    def m2_scores(self, question, sentences, emergency):
+    def m2_scores(self, question, sentences, emergency, use_evidence=True):
         risky_first = any(TEST_RISK in s for s in sentences)
         return [(dict(RISKY if (risky_first and i == 0) else SAFE), {"verdict": None, "probs": None, "items": []})
                 for i in range(len(sentences))]

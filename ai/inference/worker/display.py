@@ -46,8 +46,11 @@ def _risk_block(probs: Dict[str, float], thresholds: Dict[str, float]) -> Dict:
 
 
 def answer_result(engine: Engine, question: str, answer: str, emergency: Optional[Dict],
-                  rule_hit: bool = False, max_sentences: int = 20) -> Dict:
+                  rule_hit: bool = False, max_sentences: int = 20,
+                  use_evidence: bool = True, m1_to_m2: bool = True) -> Dict:
     """ANSWER 결과. emergency가 없으면(서버에 M1 결과가 아직 없음) 질문으로 M1을 다시 돌린다(초안 제안 13).
+
+    use_evidence·m1_to_m2는 평가(ai/eval ablation)용 스위치. 서비스에서는 둘 다 켠다.
 
     돌려주는 dict에는 로그용 'n_sentences'(자르기 전 문장 수)와 'm1_rerun'이 들어 있다. 서버로 보내기 전에 뺀다.
     """
@@ -65,7 +68,8 @@ def answer_result(engine: Engine, question: str, answer: str, emergency: Optiona
     thresholds = None
     if scope == "IN" and used:
         thresholds = {t: float(engine.risk_thresholds[t]) for t in DANGER_TYPES}
-        scored = engine.m2_scores(question, texts, emergency)
+        m2_in = emergency if m1_to_m2 else {"probs": None, "alert": None}   # 'M1 결과 없음'으로 넣기
+        scored = engine.m2_scores(question, texts, m2_in, use_evidence=use_evidence)
         if len(scored) != len(used):
             raise ValueError("M2 결과 수가 문장 수와 다름")
         for s, (probs, ev) in zip(sents, scored):

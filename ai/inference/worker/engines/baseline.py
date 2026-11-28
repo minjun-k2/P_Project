@@ -131,8 +131,9 @@ class BaselineEngine(Engine):
                 return probs
         return {t: (1.0 if t == "SAFE" else 0.0) for t in RISK_TYPES}
 
-    def m2_scores(self, question: str, sentences: List[str], emergency: Dict):
-        if self.evidence is not None:
+    def m2_scores(self, question: str, sentences: List[str], emergency: Dict, use_evidence: bool = True):
+        # 금지어 기준선은 근거·M1 결과를 쓰지 않는다(근거 검색만 켜고 끔). 미세조정 M2는 둘 다 입력으로 받는다
+        if self.evidence is not None and use_evidence:
             evs = self.evidence.lookup(sentences)
         else:
             evs = [{"verdict": None, "probs": None, "items": []} for _ in sentences]
