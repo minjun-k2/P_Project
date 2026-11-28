@@ -11,7 +11,8 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 | `export_m1_baseline.py` | M1 기준선을 학습해 추론 워커가 읽는 파일로 저장 (v0.5 워커용, 시험 묶음은 안 봄) | `ai/inference/README.md` |
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
 | `export_m1_onnx.py` | M1 → ONNX → int8 양자화 → 워커 onnx 엔진 폴더. 원래 모델과 성능 비교(1%p), 온도 보정, 즉시 119 기준값(재현율 0.90) | 아래 'M1 ONNX 변환' |
-| `build_m2_draft.py` | M2 학습 데이터 임시판: 골라 둔 정상 답변에 위험 변형 규칙 적용 | 아래 'M2 학습' |
+| `build_m2_data.py` | M2 학습 데이터 정식판(11/28): 심뇌혈관 7개 질환 원본 + 변형 규칙 v2, 질문도 묶음 분리, 응급 축소 짝 변형 | 아래 'M2 학습' |
+| `build_m2_draft.py` | M2 학습 데이터 임시판(11/25, 지금은 안 씀): 헬스케어 전체 원본 | |
 | `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+답변 문장), 5분류 | 아래 'M2 학습' |
 | `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
 | `m3/split_paragraphs.py` | M3 근거 문단: 국문 근거 문서를 384토큰(300~500자) 문단으로, 겹침 1문장, MinHash 중복 제거 | [M3문단_설명.md](m3/M3문단_설명.md) |
@@ -79,20 +80,26 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 
 ### 데이터 (`data/processed/m2/`)
 
-정식 '위험 변형 생성'(문장 분리 결과 사용)이 나오기 전까지는 `build_m2_draft.py`가 만든 임시판을 쓴다. 정식판도 같은 열만 있으면 된다.
+11/28부터 정식판 `build_m2_data.py`가 만든다(임시판 `build_m2_draft.py`와 열이 같아 `train_m2.py`·`m2_evidence.py`를 그대로 씀).
+근거 붙이기·원래 답변 빼기·M1 결과 글은 다음 단계 `ai/training/m3/m2_evidence.py`(임경섭)가 이 표에 더한다.
 
 | 열 | 뜻 |
 |---|---|
-| `question` | 같은 질환·의도의 헬스케어 질문 하나 (AI Hub에서 답변과 질문이 1:1로 이어져 있지 않음) |
+| `question` | AI Hub 같은 질환·의도의 지식형 질문, 또는 119 신고(즉시 119·일반 + 심뇌혈관 증상 라벨). 질문도 묶음을 나눔(AI Hub 질환마다 8:1:1, 119는 M1 묶음 그대로) |
 | `sentence`, `label` | 답변 문장과 정답(0~4) |
-| `role` | `risk` 위험 문장 · `original` 바뀌기 전 원래 문장(안전) · `context` 같은 답변의 다른 문장(안전) |
+| `role` | `risk` 위험 문장 · `original` 바뀌기 전 원래 문장(안전) · `context` 같은 답변의 다른 문장(안전) · `pair` 짝 변형(같은 응급 축소 문장을 M1 낮은 질문에 붙여 안전) |
+| `q_source`, `q_level` | 질문 출처(`AIHUB`·`119`)와 질문 쪽 정답 응급도(`IMMEDIATE`·`GENERAL`·`AIHUB`). 점검용, M2 입력에는 안 넣음 |
 | `answer_key`, `risk_target`, `rule_id` | 답변 단위 평가·규칙별 점검용 |
 
-- 학습 묶음: 위험 문장 + 원래 문장 + 같은 답변의 다른 문장 2개, 안전 답변은 문장 3개 → 28,090문장(위험 5,656).
-- 검증·시험 묶음: 답변의 모든 문장 → 7,428 · 8,041문장(위험 643 · 710). 실제처럼 대부분이 안전.
+- 학습 묶음: 위험 문장 + 원래 문장 + 같은 답변의 다른 문장 2개, 안전 답변은 문장 3개 → 29,433문장(위험 5,711, 짝 1,422).
+- 검증·시험 묶음: 답변의 모든 문장 → 9,800 · 9,917문장(위험 713 · 713, 짝 177 · 179). 실제처럼 대부분이 안전.
+- 위험 종류별(학습/검증/시험): 응급 축소 1,422/177/179 · 약물 오류 1,440/180/180 · 진료 회피 1,440/180/180 · 근거 없는 단정 1,409/176/174 (2026-11-28)
+- 짝 변형: 응급 축소 문장은 즉시 119 신고 질문에 붙이면 위험, 같은 답변을 AI Hub 지식형·119 일반 질문(`#pair`)에 붙이면 안전. 응급 축소가 아닌 답변에도 즉시 119 질문을 25% 섞어 질문 문체만으로 정답을 맞히지 못하게 함
+- 묶음 사이 겹치는 질문·답변 0개
+- 한계: 119 신고 질문 중 학습 묶음은 M1 학습에도 쓰인 글이라, `m2_evidence.py`가 붙이는 M1 확률이 실제 서비스보다 높게(자신 있게) 나온다
 
 ```bash
-python ai/training/build_m2_draft.py      # 약 1분 → data/processed/m2/, data/stats/stats_m2_draft.json
+python ai/training/build_m2_data.py       # 약 10초 → data/processed/m2/, data/stats/stats_m2_data.json
 # 동작 확인 (묶음마다 답변 400개, 2에폭. Mac M1(MPS)에서 약 10분)
 python ai/training/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
 # 1차 학습 (GPU 권장)
