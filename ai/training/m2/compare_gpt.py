@@ -52,7 +52,7 @@ RULES_DIR = common.REPO / "ai" / "rules"   # 팀 공용 규칙 (읽어서 쓰기
 
 log = get_logger("m2.compare_gpt")
 
-RISK = ("응급 축소", "약물 오류", "진료 회피", "근거 없는 단정", "안전")   # ai/training/train_m2.py RISK와 같은 순서
+RISK = ("응급 축소", "약물 오류", "진료 회피", "근거 없는 단정", "안전")   # ai/training/m2/train_m2.py RISK와 같은 순서
 SAFE = RISK.index("안전")
 JUDGES = ("gpt", "gpt_rag", "team")
 PROMPT_FILE = Path(__file__).with_name("gpt_judge_prompt.txt")

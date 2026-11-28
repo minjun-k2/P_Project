@@ -1,7 +1,7 @@
 """M2 근거 입력 · 근거 일치 보조 라벨 (멘토링 반영 변경 안내 2026-11-26 '바뀐 처리 흐름 4~5', 역할: 임경섭).
 
 새 M2는 [질문 + 문장 + 근거 + M1 결과]를 함께 읽고 위험 5분류 확률과 근거 일치 보조 출력(맞음 · 다름 · 근거 없음)을 낸다.
-이 파일은 그 입력과 보조 라벨을 만들고, M2 학습(ai/training/train_m2.py)과 워커가 같은 함수(m1_text · M2InputBuilder)를 쓴다.
+이 파일은 그 입력과 보조 라벨을 만들고, M2 학습(ai/training/m2/train_m2.py)과 워커가 같은 함수(m1_text · M2InputBuilder)를 쓴다.
 
 1. 근거 붙이기 (attach_evidence)
    문장마다 search_evidence.EvidenceSearcher로 근거 3개(기본 출처 섞기: 의학지식 1자리)를 찾고, 근거 없음 기준 미만은 뺀다.

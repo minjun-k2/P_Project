@@ -1,6 +1,6 @@
 # ai/training
 
-M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M2 근거(옛 M3 근거 대조) 코드, ONNX 변환
+M1 응급도·진료과 분류 · M2 위험 답변 탐지(`m2/`, 옛 M3 근거 대조 포함) 학습·평가 코드, ONNX 변환
 
 ## 파일
 
@@ -11,10 +11,10 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M2 근거(옛 M3 �
 | `export_m1_baseline.py` | M1 기준선을 학습해 추론 워커가 읽는 파일로 저장 (v0.5 워커용, 시험 묶음은 안 봄) | `ai/inference/README.md` |
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
 | `export_m1_onnx.py` | M1 → ONNX → int8 양자화 → 워커 onnx 엔진 폴더. 원래 모델과 성능 비교(1%p), 온도 보정, 즉시 119 기준값(재현율 0.90) | 아래 'M1 ONNX 변환' |
-| `build_m2_data.py` | M2 학습 데이터 정식판(11/28): 심뇌혈관 7개 질환 원본 + 변형 규칙 v2, 질문도 묶음 분리, 응급 축소 짝 변형 | 아래 'M2 학습' |
-| `build_m2_draft.py` | M2 학습 데이터 임시판(11/25, 지금은 안 씀): 헬스케어 전체 원본 | |
-| `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+문장+근거+M1 결과), 위험 5분류 + 근거 일치 보조 3분류 (11/28) | 아래 'M2 학습' |
-| `m2/` | M2 근거 쪽(임경섭, 옛 M3를 멘토링 반영으로 M2 안에 합침): 심뇌혈관 근거 문서 · BM25 근거 검색 · M2 근거 입력과 근거 일치 보조 라벨 · GPT 비교 | 아래 'M2 근거' |
+| `m2/build_m2_data.py` | M2 학습 데이터 정식판(11/28): 심뇌혈관 7개 질환 원본 + 변형 규칙 v2, 질문도 묶음 분리, 응급 축소 짝 변형 | 아래 'M2 학습' |
+| `m2/build_m2_draft.py` | M2 학습 데이터 임시판(11/25, 지금은 안 씀): 헬스케어 전체 원본 | |
+| `m2/train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+문장+근거+M1 결과), 위험 5분류 + 근거 일치 보조 3분류 (11/28) | 아래 'M2 학습' |
+| `m2/` 그 밖의 파일 | M2 근거 쪽(임경섭, 옛 M3를 멘토링 반영으로 M2 안에 합침): 심뇌혈관 근거 문서 · BM25 근거 검색 · M2 근거 입력과 근거 일치 보조 라벨 · GPT 비교 | 아래 'M2 근거' |
 
 입력은 `ai/collector/build_m1_dataset.py`가 만든 `data/processed/m1/`입니다([실행 순서](../collector/README.md#실행-순서)).
 
@@ -68,7 +68,7 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 - AI Hub 문의 결과 Colab 학습은 해도 된다는 답을 받았다(2026-11-24, 팀장). Colab에서는 `P_MODEL_DIR`·`P_STATS_DIR`를 Google Drive 폴더로 두면 에폭마다 저장한 모델과 점수가 런타임이 끊겨도 남는다. Drive 폴더는 팀 밖으로 공유하지 않는다.
 - 서비스·ONNX 변환에서는 `labels.json`의 라벨 순서와 최대 길이를 그대로 써야 한다.
 
-## M2 학습 (`train_m2.py`)
+## M2 학습 (`m2/train_m2.py`)
 
 - 입력(11/28~): `[CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP]` (최대 512토큰). 입력 맞추기는 임경섭 `m2/m2_evidence.py`의 `M2InputBuilder`, M1 결과 글은 `m2_evidence.m1_text`('M1 즉시 119 87% · 빠른 진료 10% · 일반 3%') — **워커도 같은 함수·같은 글 형식을 써야 한다**
 - 데이터: `data/processed/m2_evidence/`(근거·M1 결과 글·근거 라벨을 붙인 것)가 있으면 그것, 없으면 `data/processed/m2/`(근거·M1 칸 비움)
@@ -100,11 +100,11 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 - 한계: 119 신고 질문 중 학습 묶음은 M1 학습에도 쓰인 글이라, `m2_evidence.py`가 붙이는 M1 확률이 실제 서비스보다 높게(자신 있게) 나온다
 
 ```bash
-python ai/training/build_m2_data.py       # 약 10초 → data/processed/m2/, data/stats/stats_m2_data.json
+python ai/training/m2/build_m2_data.py    # 약 10초 → data/processed/m2/, data/stats/stats_m2_data.json
 # 동작 확인 (묶음마다 답변 400개, 2에폭. Mac M1(MPS)에서 약 10분)
-python ai/training/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
+python ai/training/m2/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
 # 1차 학습 (GPU 권장)
-python ai/training/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 512토큰이라 T4에서 묶음 16
+python ai/training/m2/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 512토큰이라 T4에서 묶음 16
 ```
 
 패키지는 M1과 같다(`requirements-m1.txt`). 결과 위치도 M1과 같은 방식(`models/m2/<run_name>/`, `data/stats/stats_m2_<run_name>.json`, 커밋 안 함).

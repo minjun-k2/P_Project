@@ -1,6 +1,6 @@
 """M2 학습 데이터 정식판(build_m2_data.py) 시험. 데이터 없이 문장 줄 만들기·질문 고르기만 본다. 문장은 모두 지어낸 것.
 
-실행: 저장소 루트에서  python -m pytest -q ai/training/tests/test_build_m2_data.py
+실행: 저장소 루트에서  python -m pytest -q ai/training/m2/test_build_m2_data.py
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import types
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-sys.path.insert(0, os.path.join(REPO, "ai", "training"))
+sys.path.insert(0, os.path.join(REPO, "ai", "training", "m2"))
 
 import build_m2_data as b  # noqa: E402
 
