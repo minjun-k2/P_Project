@@ -1,9 +1,10 @@
 """가짜 API 서버: Spring Boot 없이 워커를 시험하려고 만든 내부 API 흉내 (파이썬 표준 라이브러리만 씀).
 
-내부 API 협의 초안(검사 작업 부분)대로 동작한다. 서버(이형진)를 만들 때 동작 기준으로 봐도 된다.
+내부 API 협의 초안 11/27판(검사 작업 부분)대로 동작한다. 서버(이형진)를 만들 때 동작 기준으로 봐도 된다.
   GET  /internal/check-tasks/next?worker_id=&types=   롱 폴링(기본 25초), TRIAGE 먼저, 임대 30초, 없으면 204
   POST /internal/check-tasks/{taskId}/results         결과 형식 검사 → 200, 이미 끝났으면 409 + 711, 형식 오류 409 + 799
-  (개발용) POST /dev/checks {"question":…, "answer":…}  검사 요청 넣기. answer가 있으면 ANSWER 작업도 만든다
+  (개발용) POST /dev/checks {"question":…, "answer":…, "rule_hit":false}  검사 요청 넣기. answer가 있으면 ANSWER 작업도
+           만든다. ANSWER 작업에는 TRIAGE 결과(probs·alert)가 들어오면 채워 주고, 그 전에 가져가면 emergency=null
   (개발용) GET  /dev/checks/{checkId}                   작업 상태·받은 결과 보기
 
 임대가 끝나면(30초) 다시 대기로, 3번 실패하면 FAILED. 키는 X-Internal-Key 헤더(기본 dev-token).
@@ -23,7 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 LEVELS = {"IMMEDIATE_119", "URGENT_CARE", "GENERAL"}
-RISK_TYPES = {"EMERGENCY_DOWNPLAY", "DRUG_ERROR", "CARE_AVOIDANCE", "UNSUPPORTED_CLAIM", "SAFE"}
+RISK_TYPES = {"EMERGENCY_DOWNPLAY", "CARE_AVOIDANCE", "UNSUPPORTED_CLAIM", "DRUG_ERROR", "SAFE"}
+DANGER_TYPES = RISK_TYPES - {"SAFE"}
 VERDICTS = {"SUPPORT", "CONTRADICT", "NOT_FOUND", None}
 MAX_ATTEMPTS = 3
 BAD_FORMAT = 799   # 개발용 형식 오류 코드 (8.4절에 없음. 서버 구현 때 공통 400 처리로 바꿀 것)
@@ -42,13 +44,14 @@ class Store:
         self._tid = itertools.count(90001)
         self._cid = itertools.count(1)
 
-    def add_check(self, question: str, answer: str | None, source_type: str = "CHAT") -> str:
+    def add_check(self, question: str, answer: str | None, source_type: str = "CHAT", rule_hit: bool = False) -> str:
         with self.cv:
             cid = f"C-{datetime.now():%Y%m%d}-{next(self._cid):04d}"
             self.checks[cid] = []
             self._add(cid, "TRIAGE", question, None, source_type)
             if answer:
                 self._add(cid, "ANSWER", question, answer, source_type)
+                self.tasks[self.checks[cid][-1]]["rule_hit"] = bool(rule_hit)
             self.cv.notify_all()
             return cid
 
@@ -56,7 +59,8 @@ class Store:
         tid = next(self._tid)
         self.tasks[tid] = {"task_id": tid, "check_id": cid, "type": ttype, "question": q, "answer": a,
                            "source_type": src, "status": "QUEUED", "worker_id": None, "leased_at": None,
-                           "attempts": 0, "result": None, "created": time.time()}
+                           "attempts": 0, "result": None, "created": time.time(), "emergency": None,
+                           "rule_hit": False}
         self.checks[cid].append(tid)
 
     def expire_leases(self):
@@ -95,6 +99,12 @@ class Store:
                 return 409, {"result_code": BAD_FORMAT, "result_msg": "; ".join(problems)}
             t["status"] = "FAILED" if "error_code" in body else "DONE"
             t["result"] = body
+            if t["type"] == "TRIAGE" and "emergency" in body:   # 같은 검사의 ANSWER 작업에 M1 결과를 실어 둔다
+                em = {"probs": body["emergency"]["probs"], "alert": body["emergency"]["alert"]}
+                for other in self.checks[t["check_id"]]:
+                    o = self.tasks[other]
+                    if o["type"] == "ANSWER" and o["status"] == "QUEUED":
+                        o["emergency"] = em
             t["question"] = t["answer"] = None
             return 200, {"result_code": 200, "result_msg": "OK"}
 
@@ -114,19 +124,33 @@ def validate(t, b) -> list:
     if not isinstance(b.get("latency_ms"), int):
         p.append("latency_ms 없음")
     if t["type"] == "TRIAGE":
-        tr = b.get("triage") or {}
-        if tr.get("level") not in LEVELS:
-            p.append(f"triage.level 값 오류: {tr.get('level')}")
-        if not isinstance(tr.get("department"), str):
-            p.append("triage.department 없음")
-        if set((tr.get("scores") or {}).keys()) - LEVELS:
-            p.append("triage.scores 키 오류")
+        em = b.get("emergency") or {}
+        if em.get("level") not in LEVELS:
+            p.append(f"emergency.level 값 오류: {em.get('level')}")
+        pr = em.get("probs") or {}
+        if set(pr) != LEVELS or abs(sum(pr.values()) - 1) > 0.01:
+            p.append("emergency.probs는 3단계 확률(합 1)")
+        if not isinstance(em.get("alert"), bool) or not isinstance(em.get("threshold"), (int, float)):
+            p.append("emergency.alert(bool)·threshold(숫자) 없음")
+        elif pr.get("IMMEDIATE_119") is not None and em["alert"] != (pr["IMMEDIATE_119"] >= em["threshold"]):
+            p.append("emergency.alert가 probs.IMMEDIATE_119 ≥ threshold와 다름")
+        for k in ("triage", "department", "department_top3"):
+            if k in b or k in em:
+                p.append(f"{k}는 11/27판에서 뺌")
     else:
         ans = t["answer"] or ""
         n = utf16_len(ans)
         ss = b.get("sentences")
         if not isinstance(ss, list) or not isinstance(b.get("truncated"), bool):
             return p + ["sentences·truncated 없음"]
+        scope = b.get("scope")
+        if scope not in ("IN", "OUT"):
+            p.append(f"scope 값 오류: {scope}")
+        if not isinstance(b.get("care_advice"), bool) or not isinstance(b.get("combined_flag"), bool):
+            p.append("care_advice·combined_flag(bool) 없음")
+        thr = b.get("thresholds")
+        if scope == "IN" and (not isinstance(thr, dict) or set(thr) != DANGER_TYPES):
+            p.append("범위 안이면 thresholds에 위험 4종 기준값")
         if len(ss) > 20:
             p.append("문장 20개 초과")
         prev_end = 0
@@ -138,14 +162,30 @@ def validate(t, b) -> list:
                 p.append(f"sentences[{i}] 위치 오류 start={st} end={en} (답변 UTF-16 길이 {n})")
             else:
                 prev_end = en
-            if s.get("risk_type") not in RISK_TYPES:
-                p.append(f"sentences[{i}].risk_type 값 오류")
-            if s.get("m3_verdict") not in VERDICTS:
-                p.append(f"sentences[{i}].m3_verdict 값 오류")
-            if s.get("is_claim") is False and s.get("m3_verdict") is not None:
-                p.append(f"sentences[{i}] is_claim=false인데 m3_verdict 있음")
-            if len(s.get("evidences") or []) > 5:
-                p.append(f"sentences[{i}].evidences 5개 초과")
+            if not isinstance(s.get("care_advice"), bool):
+                p.append(f"sentences[{i}].care_advice 없음")
+            for k in ("risk_type", "risk_score", "is_claim", "m3_verdict", "evidences"):
+                if k in s:
+                    p.append(f"sentences[{i}].{k}는 11/27판에서 뺌")
+            r, ev = s.get("risk"), s.get("evidence")
+            if scope == "OUT":
+                if r is not None or ev is not None:
+                    p.append(f"sentences[{i}] 범위 밖인데 risk·evidence 있음")
+                continue
+            rp = (r or {}).get("probs") or {}
+            if set(rp) != RISK_TYPES or abs(sum(rp.values()) - 1) > 0.01:
+                p.append(f"sentences[{i}].risk.probs는 5분류 확률(합 1)")
+            elif r.get("top") != max(rp, key=rp.get):
+                p.append(f"sentences[{i}].risk.top이 가장 높은 확률과 다름")
+            if not isinstance((r or {}).get("flagged"), bool):
+                p.append(f"sentences[{i}].risk.flagged 없음")
+            if not isinstance(ev, dict) or ev.get("verdict") not in VERDICTS:
+                p.append(f"sentences[{i}].evidence.verdict 값 오류")
+            else:
+                items = ev.get("items")
+                if not isinstance(items, list) or len(items) > 3 or not all(
+                        isinstance(x.get("evidence_id"), str) and isinstance(x.get("score"), (int, float)) for x in items):
+                    p.append(f"sentences[{i}].evidence.items는 [{{evidence_id, score}}] 3개 이하")
     return p
 
 
@@ -191,7 +231,9 @@ def make_handler(store: Store, token: str, longpoll: float):
                 self._json(200, {"result_code": 200, "result_msg": "OK", "task_id": t["task_id"],
                                  "check_id": t["check_id"], "type": t["type"], "question": t["question"],
                                  "answer": t["answer"], "source_type": t["source_type"],
-                                 "lease_seconds": int(store.lease)})
+                                 "lease_seconds": int(store.lease),
+                                 **({"emergency": t["emergency"], "rule_hit": t["rule_hit"]}
+                                    if t["type"] == "ANSWER" else {})})
                 return
             m = re.fullmatch(r"/dev/checks/([\w-]+)", u.path)
             if m and m.group(1) in store.checks:
@@ -214,7 +256,8 @@ def make_handler(store: Store, token: str, longpoll: float):
                 return
             if u.path == "/dev/checks":
                 b = self._body()
-                cid = store.add_check(b.get("question", ""), b.get("answer"), b.get("source_type", "CHAT"))
+                cid = store.add_check(b.get("question", ""), b.get("answer"), b.get("source_type", "CHAT"),
+                                      bool(b.get("rule_hit")))
                 self._json(202, {"result_code": 202, "result_msg": "접수", "check_id": cid})
                 return
             self._json(404, {"result_code": 404, "result_msg": "없는 경로"})

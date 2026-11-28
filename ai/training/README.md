@@ -10,6 +10,7 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 | `check_region_leak.py` | 119 신고 글만으로 지역을 맞혀 보고, 지역 단서가 남았는지 검사 | [M1기준선_설명.md](M1기준선_설명.md) |
 | `export_m1_baseline.py` | M1 기준선을 학습해 추론 워커가 읽는 파일로 저장 (v0.5 워커용, 시험 묶음은 안 봄) | `ai/inference/README.md` |
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
+| `export_m1_onnx.py` | M1 → ONNX → int8 양자화 → 워커 onnx 엔진 폴더. 원래 모델과 성능 비교(1%p), 온도 보정, 즉시 119 기준값(재현율 0.90) | 아래 'M1 ONNX 변환' |
 | `build_m2_draft.py` | M2 학습 데이터 임시판: 골라 둔 정상 답변에 위험 변형 규칙 적용 | 아래 'M2 학습' |
 | `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+답변 문장), 5분류 | 아래 'M2 학습' |
 | `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
@@ -25,6 +26,22 @@ python ai/training/baseline_m1.py         # 약 3분 → data/stats/stats_m1_bas
 python ai/training/check_region_leak.py   # 약 1분 → data/stats/stats_region_leak.json
 python ai/training/export_m1_baseline.py   # 약 2분 → data/models/m1/<날짜-순번>/ (워커 baseline 엔진용)
 ```
+
+## M1 ONNX 변환 (`export_m1_onnx.py`, 남현욱)
+
+`train_m1.py` 결과 폴더(`model.pt`·토크나이저·`labels.json`)를 워커(`WORKER_ENGINE=onnx`)가 읽는 폴더로 바꾼다. 가중치가 있는 Colab에서 돌리면 된다(CPU로 몇 분, GPU 필요 없음).
+
+```bash
+pip install onnx onnxruntime==1.19.2 tokenizers scipy   # torch·transformers는 학습 환경 것 그대로
+python ai/training/export_m1_onnx.py --src /content/drive/MyDrive/P_Project_M1/models/v0 --build_key 20261128-01 \
+    --out /content/drive/MyDrive/P_Project_M1/onnx/20261128-01
+python -m unittest discover -s ai/training/tests -v      # 시험: 아주 작은 RoBERTa로 변환 → 워커 엔진까지
+```
+
+- 결과: `model.onnx`(int8) · `tokenizer.json` · `meta.json`(라벨 순서·온도·즉시 119 기준값·지표·파일 해시). 원문 없음, 가중치라 커밋 금지 → Cloud Storage
+- 검증 묶음(`urgency_valid`)에서 원래 모델·ONNX fp32·ONNX int8을 비교하고, int8이 Macro-F1·즉시 119 재현율에서 1%p 넘게 떨어지면 '기준 넘음'(끝 코드 3)
+- int8은 워커처럼 한 문장씩, 워커와 같은 토크나이저(`tokenizers` 라이브러리)로 잰다
+- 2026-11-28 KLUE-RoBERTa-base 크기(가중치 무작위)로 확인: int8 110MB, 119 신고 글 한 건 CPU 2스레드 p50 105ms · p95 227ms, 워커 채팅 질문 TRIAGE 14~22ms
 
 ## M1 학습 (`train_m1.py`)
 
