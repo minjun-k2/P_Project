@@ -1,11 +1,11 @@
 """build_medknow_table.py 점검 (실제 데이터 없이 경로 바꾸기만 확인).
 
-    pytest ai/training/m3/test_build_medknow_table.py
+    pytest ai/training/m2/test_build_medknow_table.py
 """
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from build_medknow_table import COLLECTOR, to_slash  # noqa: E402
 
 

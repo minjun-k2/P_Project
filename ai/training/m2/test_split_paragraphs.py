@@ -1,6 +1,6 @@
 """split_paragraphs.py 점검 (문장은 모두 팀이 지어낸 것. AI Hub 원문 아님).
 
-    pytest ai/training/m3/test_split_paragraphs.py ai/training/m3/test_baselines.py
+    pytest ai/training/m2/test_split_paragraphs.py ai/training/m2/test_baselines.py
 """
 import sys
 from pathlib import Path
@@ -8,8 +8,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
-import common as m3  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
+import common  # noqa: E402
 from split_paragraphs import (MinHashDeduper, ParagraphRules, clean_docs, make_splitter,  # noqa: E402
                                  make_token_counter, minhash_keep_mask, pack_sentences, regex_split,
                                  split_paragraphs)
@@ -19,29 +19,29 @@ COUNT = make_token_counter("chars")  # 2글자 = 1토큰
 
 
 def test_ids_follow_design_format():
-    assert m3.evidence_id(81233) == "E-0081233" and m3.doc_id(412) == "D-00412"
-    assert m3.query_id(315) == "Q-000315" and m3.sentence_id(871) == "S-000871"
+    assert common.evidence_id(81233) == "E-0081233" and common.doc_id(412) == "D-00412"
+    assert common.query_id(315) == "Q-000315" and common.sentence_id(871) == "S-000871"
     with pytest.raises(ValueError):
-        m3.doc_id(100_000)  # 5자리를 넘으면 오류
+        common.doc_id(100_000)  # 5자리를 넘으면 오류
 
 
 def test_smoke_results_go_to_separate_folder(tmp_path, monkeypatch):
     """동작 확인 결과는 v1.0-smoke/ 에 저장해 실제 결과(v1.0/)를 덮어쓰지 않는다."""
-    assert m3.output_version("v1.0", smoke=True) == "v1.0-smoke" and m3.output_version("v1.0", False) == "v1.0"
-    assert m3.data_path("evidence", "v1.0-smoke").name == "v1.0-smoke"
+    assert common.output_version("v1.0", smoke=True) == "v1.0-smoke" and common.output_version("v1.0", False) == "v1.0"
+    assert common.data_path("evidence", "v1.0-smoke").name == "v1.0-smoke"
     with pytest.raises(ValueError):
-        m3.data_path("evidence", "1.0-smoke")
-    monkeypatch.setattr(m3, "M3_DATA", tmp_path)
-    assert m3.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0-smoke"  # 실제 결과 없음
+        common.data_path("evidence", "1.0-smoke")
+    monkeypatch.setattr(common, "M2_DATA", tmp_path)
+    assert common.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0-smoke"  # 실제 결과 없음
     (tmp_path / "sentences" / "v1.0").mkdir(parents=True)
     (tmp_path / "sentences" / "v1.0" / "s.parquet").write_bytes(b"")
-    assert m3.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0"           # 실제 결과 우선
+    assert common.input_file("sentences", "s.parquet", "v1.0", smoke=True).parent.name == "v1.0"           # 실제 결과 우선
 
 
 def test_verdict_labels_and_token_limits():
-    assert m3.VERDICTS == ("맞음", "다름", "근거 없음")                       # M2 근거 일치 보조 출력
-    assert (m3.MAX_EVIDENCE_TOKENS, m3.MAX_PARAGRAPH_TOKENS, m3.TOP_K) == (100, 384, 3)   # 변경 안내
-    assert (m3.LABEL_SUPPORTED, m3.LABEL_CONTRADICTED, m3.LABEL_NO_EVIDENCE) == (0, 1, 2)
+    assert common.VERDICTS == ("맞음", "다름", "근거 없음")                       # M2 근거 일치 보조 출력
+    assert (common.MAX_EVIDENCE_TOKENS, common.MAX_PARAGRAPH_TOKENS, common.TOP_K) == (100, 384, 3)   # 변경 안내
+    assert (common.LABEL_SUPPORTED, common.LABEL_CONTRADICTED, common.LABEL_NO_EVIDENCE) == (0, 1, 2)
 
 
 def test_regex_split():

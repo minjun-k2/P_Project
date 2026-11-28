@@ -1,4 +1,4 @@
-# M3 폴더(근거 문서 · BM25 근거 검색 · M2 근거 입력 · GPT 비교). Python 3.10 이상.
+# M2 근거 폴더(근거 문서 · BM25 근거 검색 · M2 근거 입력 · GPT 비교). Python 3.10 이상.
 # M1(requirements-m1.txt) · ai/collector와 겹치는 패키지는 같은 버전으로 맞춘다(추론 워커가 한 환경에서 돌기 때문).
 # 모델 학습이 없어 torch는 필요 없다. transformers는 KLUE-RoBERTa 토크나이저(근거 100토큰 · M2 입력 512토큰)에만 쓴다.
 # compare_gpt.py는 표준 라이브러리로 GPT API를 부른다.

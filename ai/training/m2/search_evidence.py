@@ -1,9 +1,9 @@
 """심뇌혈관 근거 BM25 검색 (멘토링 반영 변경 안내 2026-11-26 '바뀐 처리 흐름 4': 답변 문장마다 근거 1~3개, 학습 없음).
 
 근거 문서(build_evidence.py)를 Kiwi 형태소로 나눠 BM25 색인을 만들고, 문장마다 점수가 높은 근거 k개를 돌려준다.
-  - BM25 설정은 근거 문단 기준선에서 고른 k1 1.5 · b 0.75 (M3기준선_설명.md)
+  - BM25 설정은 근거 문단 기준선에서 고른 k1 1.5 · b 0.75 (M2기준선_설명.md)
   - 출처 섞기(기본): 근거 3개 중 1자리를 의학지식에 먼저 준다(KNOWLEDGE_QUOTA). 답변 문장으로 전체에서 찾으면 말투가
-    같은 의료진답변이 위를 다 차지해 의학지식이 2%의 문장에만 나오기 때문이다(M3근거_설명.md 4절). 그 의학지식 점수가
+    같은 의료진답변이 위를 다 차지해 의학지식이 2%의 문장에만 나오기 때문이다(M2근거_설명.md 4절). 그 의학지식 점수가
     1등 점수 × MIN_RATIO(0.5) 이상일 때만 주고, 아니면 전체 순위로 채운다. quota=None이면 전체 순위만 쓴다
   - 근거 없음: BM25는 흔한 단어 하나만 겹쳐도 점수를 주므로, 점수가 no_evidence_score(색인을 만들 때 심뇌혈관 주장
     문장의 1등 점수 하위 5%) 미만인 근거는 '근거로 보기 어려움'으로 본다 (relevant()). M2 보조 라벨 '근거 없음'의 기준
@@ -14,16 +14,16 @@
   - 워커 · M2 학습 데이터(m2_evidence.py) · GPT 비교(compare_gpt.py)가 모두 이 클래스 하나(EvidenceSearcher)를 쓴다
 
 실행 (저장소 루트에서)
-  python ai/training/m3/search_evidence.py build             # 색인 만들기 + 원문 문장으로 확인 (숫자만 저장)
-  python ai/training/m3/search_evidence.py build --smoke     # 동작 확인 (근거 v1.0-smoke)
-  python ai/training/m3/search_evidence.py query "아스피린을 먹는데 이 뽑기 전에 끊어도 되나요?"   # 화면으로 확인
-  python ai/training/m3/search_evidence.py query --plain "..."   # 출처 섞기 없이 전체 순위로
-입력: data/m3/evidence/{버전}/evidence.parquet (build_evidence.py), 확인용 data/m3/sentences/{버전}/sentences.parquet
-출력: data/index/m3/evidence-{버전}/ tf.npz · vocab.json · id_map.json · evidence.parquet · meta.json
-      (원문 포함, 커밋 금지 → Cloud Storage), data/stats/stats_m3_evidence_search.json (숫자만)
+  python ai/training/m2/search_evidence.py build             # 색인 만들기 + 원문 문장으로 확인 (숫자만 저장)
+  python ai/training/m2/search_evidence.py build --smoke     # 동작 확인 (근거 v1.0-smoke)
+  python ai/training/m2/search_evidence.py query "아스피린을 먹는데 이 뽑기 전에 끊어도 되나요?"   # 화면으로 확인
+  python ai/training/m2/search_evidence.py query --plain "..."   # 출처 섞기 없이 전체 순위로
+입력: data/m2/evidence/{버전}/evidence.parquet (build_evidence.py), 확인용 data/m2/sentences/{버전}/sentences.parquet
+출력: data/index/m2/evidence-{버전}/ tf.npz · vocab.json · id_map.json · evidence.parquet · meta.json
+      (원문 포함, 커밋 금지 → Cloud Storage), data/stats/stats_m2_evidence_search.json (숫자만)
 
 코드에서 쓰기
-  searcher = EvidenceSearcher.load(m3.INDEX_DIR / "evidence-v1.0")
+  searcher = EvidenceSearcher.load(common.INDEX_DIR / "evidence-v1.0")
   hits = searcher.search(["답변 문장 1", "답변 문장 2"])     # 문장마다 [Hit(evidence_id, score, source_type, text)]
   good = [searcher.relevant(h) for h in hits]                # 근거 없음 기준을 넘는 것만
 """
@@ -42,12 +42,12 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-import common as m3
+import common
 from baselines import SparseBM25, make_tokenizer
 from build_evidence import SOURCE_KNOWLEDGE, target_diseases
 from common import get_logger, progress, write_json, write_parquet
 
-log = get_logger("m3.search_evidence")
+log = get_logger("m2.search_evidence")
 
 K1, B = 1.5, 0.75
 INDEX_PREFIX = "evidence-"
@@ -151,7 +151,7 @@ class EvidenceSearcher:
             with open(tmp, "wb") as f:  # 파일 객체로 넘겨야 이름 뒤에 .npz가 붙지 않는다
                 sp.save_npz(f, self.bm25.tf.tocsr(), compressed=True)
 
-        m3.atomic_write(out_dir / "tf.npz", save_npz)
+        common.atomic_write(out_dir / "tf.npz", save_npz)
         write_json(out_dir / "vocab.json", self.bm25.vocabulary)
         write_json(out_dir / "id_map.json", {"evidence_ids": self._ids.tolist()})
         write_parquet(self.ev[[c for c in EVIDENCE_COLUMNS if c in self.ev.columns]], out_dir / "evidence.parquet")
@@ -206,7 +206,7 @@ class EvidenceSearcher:
         return [h for h in hits if h.score >= self.no_evidence_score]
 
     # -------------------------------------------------------- 검색
-    def search(self, sentences: Sequence[str], k: int = m3.TOP_K, exclude: Sequence[str | Iterable[str] | None] | None = None,
+    def search(self, sentences: Sequence[str], k: int = common.TOP_K, exclude: Sequence[str | Iterable[str] | None] | None = None,
                quota: Mapping[str, int] | None | object = _DEFAULT, min_ratio: float = MIN_RATIO,
                batch: int = 128) -> list[list[Hit]]:
         """문장마다 점수가 높은 근거 k개 (점수 0인 근거는 빼므로 k개보다 적을 수 있다). 결과는 점수 순.
@@ -283,8 +283,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="색인 만들기 + 원문 문장으로 확인")
-    b.add_argument("--data_version", default=m3.DATA_VERSION)
-    b.add_argument("--k", type=int, default=m3.TOP_K, help="변경 안내: 근거 1~3개")
+    b.add_argument("--data_version", default=common.DATA_VERSION)
+    b.add_argument("--k", type=int, default=common.TOP_K, help="변경 안내: 근거 1~3개")
     b.add_argument("--n_check", type=int, default=2000, help="확인에 쓸 심뇌혈관 주장 문장 수")
     b.add_argument("--min_ratio", type=float, default=MIN_RATIO, help="의학지식 자리를 줄 최소 점수 (1등 점수 대비)")
     b.add_argument("--workers", type=int, default=0)
@@ -292,13 +292,13 @@ def main() -> None:
     b.add_argument("--seed", type=int, default=42)
     q = sub.add_parser("query", help="문장 하나로 근거를 찾아 화면에 보여 줌 (파일 저장 없음)")
     q.add_argument("text", nargs="+")
-    q.add_argument("--data_version", default=m3.DATA_VERSION)
-    q.add_argument("--k", type=int, default=m3.TOP_K)
+    q.add_argument("--data_version", default=common.DATA_VERSION)
+    q.add_argument("--k", type=int, default=common.TOP_K)
     q.add_argument("--plain", action="store_true", help="출처 섞기 없이 전체 순위로")
     q.add_argument("--smoke", action="store_true")
     a = ap.parse_args()
-    version = m3.output_version(a.data_version, a.smoke)
-    index_dir = m3.INDEX_DIR / f"{INDEX_PREFIX}{version}"
+    version = common.output_version(a.data_version, a.smoke)
+    index_dir = common.INDEX_DIR / f"{INDEX_PREFIX}{version}"
 
     if a.cmd == "query":
         searcher = EvidenceSearcher.load(index_dir)
@@ -312,9 +312,9 @@ def main() -> None:
                 print(f"  (근거 없음: 점수 {searcher.no_evidence_score:.1f} 이상인 근거가 없음)")
         return
 
-    ev_path = m3.data_path("evidence", version) / "evidence.parquet"
+    ev_path = common.data_path("evidence", version) / "evidence.parquet"
     if not ev_path.exists():
-        raise SystemExit(f"{ev_path} 가 없습니다. 먼저 python ai/training/m3/build_evidence.py 를 실행하세요.")
+        raise SystemExit(f"{ev_path} 가 없습니다. 먼저 python ai/training/m2/build_evidence.py 를 실행하세요.")
     t0 = time.time()
     ev = pd.read_parquet(ev_path)
     log.info("1/3 근거 %d개로 BM25 색인 만들기", len(ev))
@@ -323,7 +323,7 @@ def main() -> None:
 
     stats: dict = {"index_dir": str(index_dir), "evidence": len(ev), "vocab": searcher.bm25.vocab_size,
                    "k1": K1, "b": B, "default_quota": searcher.default_quota, "check": None, "check_plain": None}
-    s_path = m3.input_file("sentences", "sentences.parquet", a.data_version, a.smoke)
+    s_path = common.input_file("sentences", "sentences.parquet", a.data_version, a.smoke)
     s = pd.DataFrame()
     if s_path.exists():
         s = pd.read_parquet(s_path, columns=["sentence", "answer_key", "disease", "is_claim"])
@@ -350,10 +350,10 @@ def main() -> None:
 
     log.info("3/3 색인 저장 (근거 원문 · 파일 해시 포함)")
     searcher.save(index_dir, {"index_version": f"{INDEX_PREFIX}{version}", "data_version": a.data_version,
-                              "git_commit": m3.git_commit(), "built_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+                              "git_commit": common.git_commit(), "built_at": time.strftime("%Y-%m-%d %H:%M:%S")})
     stats["seconds"] = round(time.time() - t0, 1)
-    write_json(m3.STATS_DIR / ("stats_m3_evidence_search_smoke.json" if a.smoke
-                               else "stats_m3_evidence_search.json"), stats)
+    write_json(common.STATS_DIR / ("stats_m2_evidence_search_smoke.json" if a.smoke
+                               else "stats_m2_evidence_search.json"), stats)
     log.info("끝 → %s (%.0f초)", index_dir, stats["seconds"])
 
 

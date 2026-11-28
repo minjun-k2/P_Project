@@ -1,6 +1,6 @@
 """m2_evidence.py 점검 (문장은 모두 지어낸 것. AI Hub 원문 아님).
 
-    pytest ai/training/m3/test_m2_evidence.py
+    pytest ai/training/m2/test_m2_evidence.py
 """
 import json
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from baselines import simple_tokenize  # noqa: E402
 from m2_evidence import (CONTRADICT, NOT_FOUND, SMOKE_ROWS, SUPPORT, UNLABELED, M1Scorer, M2InputBuilder,  # noqa: E402
                          attach_evidence, evidence_label, m1_text, question_group, split_stats)
@@ -35,7 +35,8 @@ def test_question_group_matches_evidence_group():
 
 @pytest.mark.parametrize("role,label,n,want", [("risk", 0, 2, CONTRADICT), ("original", 4, 1, SUPPORT),
                                                ("context", 4, 3, SUPPORT), ("risk", 1, 0, NOT_FOUND),
-                                               (None, 4, 2, UNLABELED), (None, 0, 0, NOT_FOUND)])
+                                               (None, 4, 2, UNLABELED), (None, 0, 0, NOT_FOUND),
+                                               ("pair", 4, 2, CONTRADICT), ("pair", 4, 0, NOT_FOUND)])
 def test_evidence_label_rules(role, label, n, want):
     assert evidence_label(role, label, n) == want
 
@@ -90,8 +91,11 @@ def test_builder_checks_lengths():
         M2InputBuilder(CharTok())(["a", "b"], ["c"], [[]], None)
 
 
-def test_m1_text_orders_by_probability():
-    assert m1_text(["일반", "즉시 119", "응급실"], [0.1, 0.87, 0.03]) == "M1 즉시 119 87% · 일반 10% · 응급실 3%"
+def test_m1_text_uses_api_keys_in_probability_order():
+    probs = {"GENERAL": 0.1, "IMMEDIATE_119": 0.87, "URGENT_CARE": 0.03}   # 워커 emergency.probs 모양
+    assert m1_text(probs) == "M1 즉시 119 87% · 일반 10% · 빠른 진료 3%"   # train_m2.py labels.json 형식
+    assert m1_text({"GENERAL": 0.5, "IMMEDIATE_119": 0.5}) == "M1 즉시 119 50% · 일반 50% · 빠른 진료 0%"   # 같으면 LEVELS 순서
+    assert m1_text(None) == "" and m1_text({}) == ""
 
 
 def test_m1_scorer_checks_hash_and_scores(tmp_path):
@@ -105,10 +109,13 @@ def test_m1_scorer_checks_hash_and_scores(tmp_path):
     joblib.dump(model, tmp_path / "m1_urgency.joblib")
     from m2_evidence import sha256_file
     (tmp_path / "meta.json").write_text(json.dumps({"files": {"m1_urgency.joblib": sha256_file(
-        tmp_path / "m1_urgency.joblib")}, "build_key": "test-01"}), encoding="utf-8")
+        tmp_path / "m1_urgency.joblib")}, "build_key": "test-01",
+        "labels": {"urgency": {"즉시 119": "IMMEDIATE_119", "일반": "GENERAL"}}}), encoding="utf-8")
     m1 = M1Scorer(tmp_path)
-    texts = m1.texts(["말이 어눌해요", "콧물이 나요", "말이 어눌해요"])
-    assert texts[0].startswith("M1 즉시 119") and texts[1].startswith("M1 일반") and texts[0] == texts[2]
+    probs = m1.probs(["말이 어눌해요", "콧물이 나요", "말이 어눌해요"])
+    assert probs[0]["IMMEDIATE_119"] > probs[0]["GENERAL"] and probs[1]["GENERAL"] > probs[1]["IMMEDIATE_119"]
+    texts = m1.texts(["말이 어눌해요", "말이 어눌해요"])
+    assert texts[0] == texts[1] and texts[0].startswith("M1 즉시 119") and texts[0].endswith("빠른 진료 0%")
     (tmp_path / "meta.json").write_text(json.dumps({"files": {"m1_urgency.joblib": "0" * 64}}), encoding="utf-8")
     with pytest.raises(SystemExit):
         M1Scorer(tmp_path)

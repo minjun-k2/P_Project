@@ -1,6 +1,6 @@
 """baselines.py · common.py 지표 점검 (문장은 모두 팀이 지어낸 것. AI Hub 원문 아님).
 
-    pytest ai/training/m3/test_split_paragraphs.py ai/training/m3/test_baselines.py
+    pytest ai/training/m2/test_split_paragraphs.py ai/training/m2/test_baselines.py
 """
 import math
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m3
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from baselines import SparseBM25, build_dev_eval, corpus_texts, make_tokenizer, simple_tokenize  # noqa: E402
 from common import gold_ranks_from_scores, retrieval_metrics  # noqa: E402
 
