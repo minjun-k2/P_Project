@@ -25,10 +25,10 @@
   (최종 성능은 실제 AI 답변으로 만든 M2 시험지 500문장으로 따로 잰다)
 
 실행 예
-  python ai/training/build_m2_data.py                               # 데이터 정식판
+  python ai/training/m2/build_m2_data.py                               # 데이터 정식판
   python ai/training/m2/m2_evidence.py --m1_dir <M1 폴더>            # 근거·M1 결과 글 붙이기 → data/processed/m2_evidence/
-  python ai/training/train_m2.py --limit 300 --epochs 1 --run_name smoke   # 동작 확인
-  python ai/training/train_m2.py --epochs 3 --batch_size 16 --run_name v1  # Colab·GPU 1차 학습 (512토큰이라 묶음 16)
+  python ai/training/m2/train_m2.py --limit 300 --epochs 1 --run_name smoke   # 동작 확인
+  python ai/training/m2/train_m2.py --epochs 3 --batch_size 16 --run_name v1  # Colab·GPU 1차 학습 (512토큰이라 묶음 16)
 
 입력: data/processed/m2_evidence/{train,valid,test}.parquet (없으면 data/processed/m2/)
       question, sentence, label, answer_key, risk_target, rule_id (+ evidence_texts, evidence_label, m1_text, role)
@@ -50,9 +50,10 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
 
-from train_m1 import class_weights, pick_device, set_seed  # 같은 폴더의 M1 코드에서 공통 부분을 가져온다
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # ai/training (M1 코드)
+from train_m1 import class_weights, pick_device, set_seed  # noqa: E402  M1 코드에서 공통 부분을 가져온다
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(REPO, "ai", "training", "m2"))
 from m2_evidence import M2InputBuilder  # noqa: E402  (임경섭: 근거·M1 결과까지 512토큰에 맞추기)
 

@@ -21,7 +21,7 @@
   q_source(AIHUB·119), q_level(IMMEDIATE·GENERAL·AIHUB: 질문 쪽 정답 응급도, M2 입력에는 넣지 않음)
       data/stats/stats_m2_data.json (숫자만)
 
-실행: python ai/training/build_m2_data.py
+실행: python ai/training/m2/build_m2_data.py
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ from collections import Counter
 
 import pandas as pd
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DATA_DIR = os.environ.get("P_DATA_DIR", os.path.join(REPO, "data"))
 STATS_DIR = os.environ.get("P_STATS_DIR", os.path.join(DATA_DIR, "stats"))
 SRC = os.path.join(DATA_DIR, "interim", "m2_source_answers.parquet")
