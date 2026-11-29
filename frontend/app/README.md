@@ -1,0 +1,136 @@
+# GuardRail 사용자 모바일 앱
+
+React Native + Expo SDK 58 + TypeScript + Expo Router 초기 프로젝트다.
+공식 create-expo-app 5.0.0(create-expo 5.1.10)의 expo-template-default 58.0.36을 사용했다.
+React 19.3.0 / React Native 0.88.1은 템플릿의 호환 조합을 유지한다.
+추가 모듈은 Expo CLI의 호환 버전 선택으로 설치한다.
+
+Figma U01 시작, U02 로그인, U03 회원가입을 React Native 컴포넌트로 구현했다.
+U04는 로그인한 닉네임과 로그아웃만 제공하는 임시 화면이다. 앱 아이콘은 템플릿 기본 자산이다.
+회원가입·로그인·토큰 갱신·로그아웃·내 정보 API를 연결했다. 상담과 실제 AI 기능은 미연동이다.
+네이티브 Android/iOS 디렉터리와 별도 Git 저장소를 생성하지 않는다.
+
+## 설치 및 실행
+
+```bash
+export NVM_DIR="$HOME/.nvm"
+. "$NVM_DIR/nvm.sh"
+cd /home/hyungjin/P_Project/frontend/app
+nvm use
+npm ci
+
+# 이 4 GB VM에서는 Metro 하나와 작업자 1개로 개발한다.
+NODE_OPTIONS=--max-old-space-size=768 npm start
+```
+
+시작 명령은 Expo Go, localhost 주소, TCP 8081 포트, 작업자 1개를 사용한다.
+Ubuntu에서는 iOS Simulator나 Android 에뮬레이터를 실행하지 않는다.
+
+## 검사
+
+```bash
+npm run typecheck
+npm run test:auth
+npm run check:packages
+npx --yes expo-doctor
+NODE_OPTIONS=--max-old-space-size=768 npm run export:mobile
+```
+
+번들 검증은 Android·iOS JavaScript/Hermes 산출물 생성이다. APK/IPA 빌드나 실기기 실행을 뜻하지 않는다.
+node_modules/, .expo/, dist/, .env.local, 생성 타입 파일은 Git에서 제외하고 package-lock.json은 유지한다.
+
+## iPhone과 개발망 연결
+
+기존 SSH 중계 및 Expo Go 연결을 그대로 사용한다. 이번 변경의 화면·키보드·기기 보안 저장소 동작은
+iPhone에서 직접 확인해야 한다. 실행 중인 Metro를 이 작업에서 종료하거나 재시작하지 않는다.
+
+Expo 로그인은 사용자가 직접 수행한다. iPhone Expo Go와 같은 계정을 사용한다.
+
+```bash
+npx expo login
+```
+
+Windows와 iPhone이 같은 사설망에 있을 때, Windows에서 SSH 중계를 구성할 수 있다.
+아래 IP와 사용 가능한 Windows 포트를 먼저 확인한다. 외부 공개 터널은 사용하지 않는다.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L <WINDOWS_LAN_IP>:48081:127.0.0.1:8081 hyungjin@192.168.65.131
+```
+
+Ubuntu 앱 디렉터리에서 Windows 중계 주소를 광고한다.
+
+```bash
+EXPO_PACKAGER_PROXY_URL=http://<WINDOWS_LAN_IP>:48081 NODE_OPTIONS=--max-old-space-size=768 npm start
+```
+
+Windows 방화벽은 필요한 포트와 iPhone 주소로 제한한다. QR에 광고되는 주소는 Windows 중계 주소여야 한다.
+백엔드 API 주소는 Metro 주소와 별개다. Windows 48080 → SSH → Ubuntu 127.0.0.1:38080 중계를 사용한다.
+MariaDB 33308은 모바일 앱 중계 대상이 아니다.
+
+`.env.local`의 `EXPO_PUBLIC_API_BASE_URL`에 개발용 백엔드 중계 주소만 설정한다. 이 파일은 Git에서 제외된다.
+Expo Go에서 전체 Reload하여 변경을 확인한다. Expo 공식 문서에 따르면 환경변수 변경에도 CLI 재시작은 필요하지 않다.
+연결 중계가 끊겼다면 기존 SSH 세션 상태를 먼저 확인한다.
+
+## 폴더 역할
+
+- src/app/: Router 경로와 레이아웃.
+- src/components/: Safe Area, 키보드·스크롤, 버튼·입력창·체크박스·헤더.
+- src/theme/: Figma 기반 공통 색상·글꼴 크기·간격·곡률.
+- src/api/: fetch 클라이언트, 실제 snake_case API 타입·호출.
+- src/auth/: Context, 세션·동시 갱신 관리, SecureStore 어댑터, 입력 검증.
+- src/content/: 설계서 기반 필수·선택 동의 요약.
+- tests/: 가상 전송 단위 검증과 명시적으로 실행하는 실제 백엔드 검증.
+
+Access Token은 메모리에만 보관한다. 로그인 상태 유지를 선택한 경우에만 Refresh Token을
+SecureStore에 보관하고, 복구·갱신 때 교체한다. 선택하지 않으면 두 토큰 모두 메모리에만 둔다.
+비밀번호·사용자 프로필·Access Token은 영구 저장하지 않는다. 로그아웃 때 메모리와 저장소를 비운다.
+앱 전용 .env.local에는 공개 API 주소만 두고, 저장소 루트 .env를 복사하지 않는다.
+EXPO_PUBLIC_ 변수는 앱 번들에 공개되므로 DB 비밀번호·JWT 서명 키·OpenAI 키·내부 워커 키를 넣지 않는다.
+
+## 인증 화면·검증 범위
+
+- [Figma 원본](https://www.figma.com/design/INh8GJ10SAzKgE4QNLDxBg/?node-id=0-1): U01 `19:22`, U02 `19:23`, U03 `19:24`.
+- 원본은 각 화면이 이미지 레이어 한 개다. 이미지를 앱에 삽입하지 않고 시스템 글꼴과 가변 레이아웃으로 재현했다.
+  정확한 폰트·간격을 개별 레이어에서 추출할 수 없어 토큰 값은 스크린샷 기준 근사치다.
+- U01 등급 카드를 응급 확인·위험 표현·의료 근거 소개로 변경했다. AI 미연동과 진단·처방 한계를 표시한다.
+- U03 동의 보기에는 설계서 122~127p 및 현재 백엔드 정책의 요약만 제공한다. 정식 법률 문서는 아직 미확정이다.
+- 사용 API: `GET /api/users/login-id-availability`, `POST /api/users`, `POST/PUT/DELETE /api/auth/tokens`, `GET /api/users/me`.
+- 인증 요청의 `401/607`에만 갱신·재전송을 최대 1회 한다. 동시 갱신은 하나의 Promise를 공유한다.
+  가입·로그인 실패는 자동 재시도하지 않는다. 구현되지 않은 화면은 노출하지 않는다.
+- `npm run test:auth`는 Node 24의 TypeScript 변환 기능으로 동작하며 실기기 SecureStore 검증을 대신하지 않는다.
+
+실제 API 검증을 다시 할 때만 아래 명령을 실행한다. 실행 중인 `guardrail-db`의 Docker 접근 권한이 필요하다.
+무작위 가상 계정 한 개로 검증하고, `finally`에서 이번 계정의 ID·아이디로 한정하여 정리한다.
+DB 환경변수는 컨테이너 내부에서만 사용하고 앱이나 출력에 복사하지 않는다.
+
+```bash
+node --experimental-transform-types tests/auth-backend.mjs
+```
+
+실기기에서 확인할 항목:
+
+1. 시작 → 로그인·가입 이동, 작은 화면·키보드·스크롤·OS Safe Area.
+2. 중복 확인 뒤 아이디 변경 시 재확인, 필수 4개 동의와 선택 저장 동의의 독립 동작.
+3. 실제 가입·실패 안내·로그인·닉네임·로그아웃.
+4. 상태 유지 미선택 후 앱 프로세스 종료·재실행 시 로그인 해제.
+5. 상태 유지 선택 후 프로세스 종료·재실행 시 인증 복구, 로그아웃 후 복구되지 않는지 확인.
+
+공용 Wi-Fi의 개발용 HTTP에는 가상 정보만 입력한다. 현재 구현에 상담·AI 답변·모델 확률·근거 결과는 없다.
+
+## 초기 검증 기록 (2026-11-29)
+
+- TypeScript 검사 및 Expo 패키지 호환성 검사 통과.
+- Expo Doctor 20/20 통과.
+- Android·iOS Hermes 번들 생성 통과 (약 2.4 MB / 2.5 MB).
+- 기본 npm start로 Metro의 127.0.0.1:8081 바인딩 확인.
+- /status 및 Android·iOS 매니페스트 HTTP 200, 앱 이름 GuardRail·SDK 58.0.0 확인.
+- 검증 후 Metro 종료. 사용자 Expo 로그인·SSH 중계·실제 iPhone 실행은 수행하지 않음.
+- SDK 58 CLI에서는 --offline과 --localhost를 함께 지정할 수 없으므로 npm start에 --offline을 덧붙이지 않는다.
+
+## 공식 문서
+
+- https://docs.expo.dev/more/create-expo/
+- https://docs.expo.dev/versions/latest/
+- https://expo.dev/go
+- https://docs.expo.dev/versions/latest/sdk/securestore/
+- https://docs.expo.dev/more/expo-cli/#server-url
