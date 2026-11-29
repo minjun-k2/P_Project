@@ -24,7 +24,7 @@
   python ai/eval/guardrail_eval.py template --answers data/collected/llm_answers/gemini_x.jsonl --out data/eval/answer_labels.csv
   python ai/eval/guardrail_eval.py run --scenarios data/eval/scenario_questions.csv \\
       --answers data/collected/llm_answers/*.jsonl --labels data/eval/answer_labels.csv \\
-      --engine onnx --m1-dir data/models/m1/20261128-01 --index-dir data/index/m3/evidence-v1.0 --name 1차검증
+      --engine onnx --m1-dir data/models/m1/20261128-01 --index-dir data/index/m2/evidence-v1.0 --name 1차검증
 출력: data/eval/results/<name>.json (숫자만), <name>_answers.csv (답변별 조합별 경고 여부, 원문 없음 → 근거 전후 케이스 고르기용)
 """
 from __future__ import annotations

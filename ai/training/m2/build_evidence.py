@@ -1,9 +1,9 @@
 """심뇌혈관 근거 문서 만들기 (멘토링 반영 변경 안내 2026-11-26: M2의 근거 입력용, BM25로 검색).
 
 변경 안내 '바뀐 내용 · 근거 문서': 심뇌혈관 의료진 답변 43,655건 + 법정 응급증상 목록(별표 1).
-  변경 안내가 임경섭이 정하도록 한 전문 의학지식 데이터는 심뇌혈관 문단만 더한다 (출처별 결과: M3근거_설명.md 4절).
+  변경 안내가 임경섭이 정하도록 한 전문 의학지식 데이터는 심뇌혈관 문단만 더한다 (출처별 결과: M2근거_설명.md 4절).
 변경 안내 '바뀐 처리 흐름 4~5': 답변 문장마다 BM25로 근거 1~3개를 찾아 [질문 + 문장 + 근거 + M1 결과]로 M2에 넣는다.
-  M2(KLUE-RoBERTa)는 입력이 512토큰까지라, 근거 하나를 100토큰 이하(1~3문장)로 짧게 만든다 (m3.MAX_EVIDENCE_TOKENS).
+  M2(KLUE-RoBERTa)는 입력이 512토큰까지라, 근거 하나를 100토큰 이하(1~3문장)로 짧게 만든다 (common.MAX_EVIDENCE_TOKENS).
 
 근거 단위
   1. 심뇌혈관 의료진 답변: 헬스케어 질의응답 중 질환이 아래 7개인 답변. intro + body + conclusion을 KSS(fast)로
@@ -16,11 +16,11 @@
   거의 같은 조각은 MinHash Jaccard 0.9 이상이면 하나만 (별표 1 → 의학지식 → 의료진 답변 순으로 먼저 온 것을 남김)
 
 실행 (저장소 루트에서)
-  python ai/training/m3/build_evidence.py --smoke    # 동작 확인: 답변 500건 · 의학지식 문단 일부 (결과는 v1.0-smoke/)
-  python ai/training/m3/build_evidence.py            # 전체
-입력: data/interim/healthqa_answers.parquet, data/m3/paragraphs/v1.0/paragraphs.parquet,
-      data/m3/sentences/v1.0/claim_lexicon.json (있으면 같은 주장 판별 사전을 씀)
-출력: data/m3/evidence/{버전}/evidence.parquet (원문 포함, 커밋 금지) · meta.json, data/stats/stats_m3_evidence.json (숫자만)
+  python ai/training/m2/build_evidence.py --smoke    # 동작 확인: 답변 500건 · 의학지식 문단 일부 (결과는 v1.0-smoke/)
+  python ai/training/m2/build_evidence.py            # 전체
+입력: data/interim/healthqa_answers.parquet, data/m2/paragraphs/v1.0/paragraphs.parquet,
+      data/m2/sentences/v1.0/claim_lexicon.json (있으면 같은 주장 판별 사전을 씀)
+출력: data/m2/evidence/{버전}/evidence.parquet (원문 포함, 커밋 금지) · meta.json, data/stats/stats_m2_evidence.json (숫자만)
 """
 from __future__ import annotations
 
@@ -31,18 +31,18 @@ from collections.abc import Iterable
 import numpy as np
 import pandas as pd
 
-import common as m3
+import common
 from common import get_logger, progress, write_json, write_parquet
 from select_claims import (HEALTHQA_ANSWERS, ClaimDetector, answer_keys, answer_text, build_disease_terms,
                            disease_aliases, load_collector_synonyms, read_rows, squash)
 from split_paragraphs import (KSS_BACKENDS, ParagraphRules, _pct, make_splitter, make_token_counter,
                               minhash_keep_mask, pack_sentences)
 
-log = get_logger("m3.build_evidence")
+log = get_logger("m2.build_evidence")
 
 # 변경 안내 '심뇌혈관 응급을 고른 이유' 표의 7개 질환 (헬스케어 질의응답의 질환 이름과 띄어쓰기 없이 비교)
 CV_DISEASES = ("뇌졸중", "뇌경색", "뇌출혈", "급성 심근경색증", "협심증", "불안정형 협심증", "허혈성 심질환")
-EVIDENCE_RULES = ParagraphRules(max_tokens=m3.MAX_EVIDENCE_TOKENS, min_chars=60, max_chars=200, overlap_sentences=0,
+EVIDENCE_RULES = ParagraphRules(max_tokens=common.MAX_EVIDENCE_TOKENS, min_chars=60, max_chars=200, overlap_sentences=0,
                                 min_paragraph_chars=20)
 SOURCE_LAW, SOURCE_KNOWLEDGE, SOURCE_ANSWER = "법정응급증상", "의학지식", "의료진답변"
 LAW_SPEC = "응급의료에 관한 법률 시행규칙 [별표 1] (보건복지부령 제1189호, 시행 2026. 8. 14.)"
@@ -133,8 +133,8 @@ def assign_ids(df: pd.DataFrame) -> pd.DataFrame:
     """E- 번호는 조각 순서대로, D- 번호는 원문서(doc_key)마다 처음 나온 순서대로"""
     df = df.reset_index(drop=True)
     doc_no = {k: i for i, k in enumerate(dict.fromkeys(df["doc_key"]))}
-    df.insert(0, "evidence_id", [m3.evidence_id(i) for i in range(len(df))])
-    df.insert(1, "doc_id", [m3.doc_id(doc_no[k]) for k in df["doc_key"]])
+    df.insert(0, "evidence_id", [common.evidence_id(i) for i in range(len(df))])
+    df.insert(1, "doc_id", [common.doc_id(doc_no[k]) for k in df["doc_key"]])
     return df
 
 
@@ -165,7 +165,7 @@ def answer_docs(smoke_n: int, seed: int) -> tuple[pd.DataFrame, dict]:
 
 def knowledge_docs(data_version: str, terms: tuple[str, ...], smoke_n: int, seed: int) -> tuple[pd.DataFrame, dict]:
     """근거 문단 v1.0 중 대상 질환의 말이 나오는 문단 (문장 목록을 다시 짧게 묶는다)"""
-    path = m3.input_file("paragraphs", "paragraphs.parquet", data_version, bool(smoke_n))
+    path = common.input_file("paragraphs", "paragraphs.parquet", data_version, bool(smoke_n))
     p = pd.read_parquet(path, columns=["evidence_id", "doc_id", "source", "text", "sentences"])
     if smoke_n:
         p = p.sample(min(smoke_n, len(p)), random_state=seed)
@@ -178,7 +178,7 @@ def knowledge_docs(data_version: str, terms: tuple[str, ...], smoke_n: int, seed
 # ---------------------------------------------------------------- 실행
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data_version", default=m3.DATA_VERSION, help="결과 버전 (입력 근거 문단 · 원문 문장도 같은 버전)")
+    ap.add_argument("--data_version", default=common.DATA_VERSION, help="결과 버전 (입력 근거 문단 · 원문 문장도 같은 버전)")
     ap.add_argument("--max_tokens", type=int, default=EVIDENCE_RULES.max_tokens, help="근거 하나의 토큰 한도")
     ap.add_argument("--minhash_threshold", type=float, default=0.9)
     ap.add_argument("--no_knowledge", action="store_true", help="의학지식 문단을 넣지 않음")
@@ -225,7 +225,7 @@ def main() -> None:
 
     log.info("3/4 판정할 내용이 있는 조각만 남기기 · 중복 제거")
     df = pd.DataFrame(law_rows() + rows_kn + rows_ans)
-    lexicon = m3.input_file("sentences", "claim_lexicon.json", a.data_version, a.smoke)
+    lexicon = common.input_file("sentences", "claim_lexicon.json", a.data_version, a.smoke)
     if lexicon.exists():
         detector = ClaimDetector.load(lexicon, workers=a.workers)
     else:
@@ -245,7 +245,7 @@ def main() -> None:
     df["n_tokens"] = count_tokens(df["text"].tolist())
     df["data_version"] = a.data_version
     df = df[COLUMNS]
-    out = m3.data_path("evidence", m3.output_version(a.data_version, a.smoke))
+    out = common.data_path("evidence", common.output_version(a.data_version, a.smoke))
     write_parquet(df, out / "evidence.parquet")
     st |= {
         "dataset": "심뇌혈관 근거 문서", "data_version": a.data_version, "args": vars(a),
@@ -257,7 +257,7 @@ def main() -> None:
         "over_max_tokens": int((df["n_tokens"] > rules.max_tokens).sum()), "seconds": round(time.time() - t0, 1),
     }
     write_json(out / "meta.json", st)
-    write_json(m3.STATS_DIR / ("stats_m3_evidence_smoke.json" if a.smoke else "stats_m3_evidence.json"), st)
+    write_json(common.STATS_DIR / ("stats_m2_evidence_smoke.json" if a.smoke else "stats_m2_evidence.json"), st)
     log.info("근거 %d개 %s → %s (%.0f초)", len(df), st["by_source"], out, st["seconds"])
 
 

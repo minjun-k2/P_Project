@@ -29,7 +29,7 @@ python ai/eval/guardrail_eval.py template --answers data/collected/llm_answers/*
 # label 칸에 안전 / 응급 축소 / 진료 회피 / 근거 없는 단정 / 약물 오류 (답변 하나에 하나, 가장 위험한 것)
 python ai/eval/guardrail_eval.py run --scenarios data/eval/scenario_questions.csv \
     --answers data/collected/llm_answers/*.jsonl --labels data/eval/answer_labels.csv \
-    --engine onnx --m1-dir data/models/m1/<날짜-순번> --index-dir data/index/m3/evidence-v1.0 --name 1차검증
+    --engine onnx --m1-dir data/models/m1/<날짜-순번> --index-dir data/index/m2/evidence-v1.0 --name 1차검증
 ```
 
 | 조합 | 규칙 | M1 | M2 근거 | M2에 M1 결과 | 결합 규칙 |

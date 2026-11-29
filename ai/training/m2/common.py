@@ -1,20 +1,20 @@
-"""M3 폴더(임경섭) 공통: 경로 · 이름 규칙 · 로그 · 파일 저장 · MLflow · 검색 지표.
+"""M2 근거 폴더(임경섭) 공통: 경로 · 이름 규칙 · 로그 · 파일 저장 · MLflow · 검색 지표.
 
-멘토링 반영 변경 안내(2026-11-26)로 M3 모델은 M2 안으로 합쳐졌고, 이 폴더는 근거 쪽을 맡는다:
+멘토링 반영 변경 안내(2026-11-26)로 M3(근거 대조)를 M2 안으로 합쳤고(폴더도 ai/training/m3 → m2), 이 파일은 M2 폴더 중 근거 쪽 스크립트의 공통 부분이다:
 심뇌혈관 근거 문서 · BM25 근거 검색 · M2 근거 입력과 근거 일치 보조 라벨 · GPT / GPT + RAG 비교.
 이름 규칙은 설계서 10.3, 경로는 설계서 〈표 3.12〉·〈표 10.10〉 모양을 따른다.
 
 경로: Cloud Storage(gs://{버킷}/ 아래)와 같은 모양을 로컬 data/ 아래에 둔다. data/ 는 .gitignore로 커밋되지 않는다.
-  data/m3/paragraphs/{데이터 버전}/   의학지식 근거 문단 (split_paragraphs.py)
-  data/m3/sentences/{데이터 버전}/    의료진 답변 주장 문장 (select_claims.py, S- 번호)
-  data/m3/evidence/{데이터 버전}/     심뇌혈관 근거 문서 (build_evidence.py, E- 번호)
-  data/m3/dev_eval/{데이터 버전}/     BM25 설정 고르기용 개발 평가셋 (baselines.py)
-  data/index/m3/evidence-{버전}/      BM25 근거 색인 (search_evidence.py, 근거 원문 · 파일 해시 포함)
+  data/m2/paragraphs/{데이터 버전}/   의학지식 근거 문단 (split_paragraphs.py)
+  data/m2/sentences/{데이터 버전}/    의료진 답변 주장 문장 (select_claims.py, S- 번호)
+  data/m2/evidence/{데이터 버전}/     심뇌혈관 근거 문서 (build_evidence.py, E- 번호)
+  data/m2/dev_eval/{데이터 버전}/     BM25 설정 고르기용 개발 평가셋 (baselines.py)
+  data/index/m2/evidence-{버전}/      BM25 근거 색인 (search_evidence.py, 근거 원문 · 파일 해시 포함)
   data/processed/m2_evidence/         M2 근거 입력 · 보조 라벨 (m2_evidence.py)
   data/compare/{실행일}/               GPT 비교 결과 (compare_gpt.py)
-  data/stats/stats_m3_*.json          숫자만 담은 결과
+  data/stats/stats_m2_*.json          숫자만 담은 결과
 다른 곳에 두려면 환경 변수 P_DATA_DIR · P_STATS_DIR 로 바꾼다(ai/collector · M1과 같은 규칙).
-동작 확인(--smoke · --limit) 결과는 '{버전}-smoke' 폴더(예: data/m3/sentences/v1.0-smoke/)에 따로 둔다. 실제 결과를 덮어쓰지 않게.
+동작 확인(--smoke · --limit) 결과는 '{버전}-smoke' 폴더(예: data/m2/sentences/v1.0-smoke/)에 따로 둔다. 실제 결과를 덮어쓰지 않게.
 """
 from __future__ import annotations
 
@@ -33,22 +33,22 @@ from typing import Any
 import numpy as np
 
 # ---------------------------------------------------------------- 경로
-REPO = Path(__file__).resolve().parents[3]  # ai/training/m3/common.py → 저장소 루트
+REPO = Path(__file__).resolve().parents[3]  # ai/training/m2/common.py → 저장소 루트
 DATA_DIR = Path(os.environ.get("P_DATA_DIR", REPO / "data"))
 STATS_DIR = Path(os.environ.get("P_STATS_DIR", DATA_DIR / "stats"))
 MEDKNOW_DOCS = DATA_DIR / "interim" / "medknow_docs.parquet"  # ai/collector/build_tables.py medknow 결과
-M3_DATA = DATA_DIR / "m3"
-INDEX_DIR = DATA_DIR / "index" / "m3"
+M2_DATA = DATA_DIR / "m2"
+INDEX_DIR = DATA_DIR / "index" / "m2"
 DATA_VERSION = "v1.0"
 SMOKE_SUFFIX = "-smoke"
 
 
 def data_path(kind: str, version: str = DATA_VERSION) -> Path:
-    """data/m3/{종류}/{데이터 버전}/  (설계서 〈표 10.10〉, 버전은 'v주.부'. 동작 확인은 'v주.부-smoke')"""
+    """data/m2/{종류}/{데이터 버전}/  (설계서 〈표 10.10〉, 버전은 'v주.부'. 동작 확인은 'v주.부-smoke')"""
     base = version.removesuffix(SMOKE_SUFFIX)
     if not (base.startswith("v") and base[1:].replace(".", "", 1).isdigit()):
         raise ValueError(f"데이터 버전은 'v주.부' 형식이어야 합니다: {version}")
-    return M3_DATA / kind / version
+    return M2_DATA / kind / version
 
 
 def output_version(version: str, smoke: bool) -> str:
@@ -102,7 +102,7 @@ def sentence_id(n: int) -> str:
 
 # ---------------------------------------------------------------- 진행 표시
 def progress(iterable=None, total: int | None = None, desc: str = "", unit: str = "개", **kwargs):
-    """진행 막대(%, 처리 개수, 속도, 남은 시간). 모든 M3 스크립트가 같은 모양으로 쓴다.
+    """진행 막대(%, 처리 개수, 속도, 남은 시간). 이 폴더의 모든 스크립트가 같은 모양으로 쓴다.
     tqdm이 없으면 그대로 돌려준다(진행 표시만 빠지고 동작은 같다)."""
     try:
         from tqdm.auto import tqdm
@@ -185,7 +185,7 @@ def write_parquet(df, path: Path) -> Path:
 
 
 # ---------------------------------------------------------------- MLflow (설계서 4.3 '7.')
-EXPERIMENTS = {"retriever": "m3-retriever", "compare": "m3-compare"}   # BM25 근거 검색 기준선 · GPT 비교
+EXPERIMENTS = {"retriever": "m2-retriever", "compare": "m2-compare"}   # BM25 근거 검색 기준선 · GPT 비교
 STAGES = ("탐색", "최종", "재학습")
 
 
@@ -218,12 +218,12 @@ def tracking_uri() -> str:
 @contextmanager
 def mlflow_run(target: str, name: str, params: dict[str, Any], stage: str = "탐색",
                owner: str = "LimKyungSup") -> Iterator[Any]:
-    """MLflow 실행을 연다 (설계서 4.3 '7.'). 실험 m3-*, 태그 model=M3·stage·owner, 파라미터에 커밋 해시를 함께 남긴다.
+    """MLflow 실행을 연다 (설계서 4.3 '7.'). 실험 m2-*, 태그 model=M2·stage·owner, 파라미터에 커밋 해시를 함께 남긴다.
     결과물(artifact)은 mlruns/artifacts/ 에 둔다. MLflow가 없거나 설정에 실패하면 경고만 남기고 None을 돌려준다
     (학습은 계속되고 결과는 data/stats/ json에 남는다). 학습 중 생긴 오류는 그대로 올려 보낸다."""
     if stage not in STAGES:
         raise ValueError(f"stage는 {STAGES} 중 하나여야 합니다")
-    log = get_logger("m3.tracking")
+    log = get_logger("m2.tracking")
     try:
         import mlflow
 
@@ -233,7 +233,7 @@ def mlflow_run(target: str, name: str, params: dict[str, Any], stage: str = "탐
             mlflow.create_experiment(exp_name, artifact_location=(MLRUNS_DIR / "artifacts" / exp_name).resolve().as_uri())
         mlflow.set_experiment(exp_name)
         run = mlflow.start_run(run_name=name)
-        mlflow.set_tags({"model": "M3", "stage": stage, "owner": owner})
+        mlflow.set_tags({"model": "M2", "stage": stage, "owner": owner})
         mlflow.log_params({**{k: str(v) for k, v in params.items()}, "git_commit": git_commit()})
     except ImportError:
         yield None

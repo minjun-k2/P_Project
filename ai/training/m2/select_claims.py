@@ -25,13 +25,13 @@
 중복: 글자가 같은 주장 문장은 처음 것만, 이어서 MinHash Jaccard 0.9 이상도 하나만 남긴다 (2.1 DQ-02)
 
 실행 (저장소 루트에서)
-  python ai/training/m3/select_claims.py --smoke     # 동작 확인 (답변 500건, MinHash 생략, 결과는 v1.0-smoke/)
-  python ai/training/m3/select_claims.py             # 답변 30,000건 (질환마다 고르게)
-  python ai/training/m3/select_claims.py --include_answers data/interim/m2_source_answers.parquet   # 위험 변형 원본 답변 포함
+  python ai/training/m2/select_claims.py --smoke     # 동작 확인 (답변 500건, MinHash 생략, 결과는 v1.0-smoke/)
+  python ai/training/m2/select_claims.py             # 답변 30,000건 (질환마다 고르게)
+  python ai/training/m2/select_claims.py --include_answers data/interim/m2_source_answers.parquet   # 위험 변형 원본 답변 포함
 입력: data/interim/healthqa_answers.parquet  (ai/collector/build_tables.py healthqa)
-출력: data/m3/sentences/{데이터 버전}/sentences.parquet  (원문 포함, 커밋 금지. 뺀 문장도 이유와 함께 남긴다)
-      data/m3/sentences/{데이터 버전}/claim_lexicon.json  (추론에서 같은 사전을 쓰려고 저장. 커밋 금지)
-      data/m3/sentences/{데이터 버전}/meta.json · data/stats/stats_m3_sentences.json  (규칙·숫자만)
+출력: data/m2/sentences/{데이터 버전}/sentences.parquet  (원문 포함, 커밋 금지. 뺀 문장도 이유와 함께 남긴다)
+      data/m2/sentences/{데이터 버전}/claim_lexicon.json  (추론에서 같은 사전을 쓰려고 저장. 커밋 금지)
+      data/m2/sentences/{데이터 버전}/meta.json · data/stats/stats_m2_sentences.json  (규칙·숫자만)
 """
 from __future__ import annotations
 
@@ -48,14 +48,14 @@ from typing import Any, Protocol
 import numpy as np
 import pandas as pd
 
-import common as m3
+import common
 from common import get_logger, progress, write_json, write_parquet
 from split_paragraphs import KSS_BACKENDS, _pct, make_splitter, make_token_counter, minhash_keep_mask
 
-log = get_logger("m3.select_claims")
+log = get_logger("m2.select_claims")
 
-HEALTHQA_ANSWERS = m3.DATA_DIR / "interim" / "healthqa_answers.parquet"
-SYNONYMS_SCRIPT = m3.REPO / "ai" / "collector" / "build_disease_synonyms.py"
+HEALTHQA_ANSWERS = common.DATA_DIR / "interim" / "healthqa_answers.parquet"
+SYNONYMS_SCRIPT = common.REPO / "ai" / "collector" / "build_disease_synonyms.py"
 CRITERIA = ("disease", "drug", "symptom", "number")
 CRITERIA_KO = {"disease": "질환명", "drug": "약물명", "symptom": "증상", "number": "수치"}
 
@@ -205,8 +205,8 @@ class ClaimDetector:
         self.disease_terms = frozenset(squash(t) for t in disease_terms if len(squash(t)) >= 2)
         self.max_span = max_span
         if tokenize is None:
-            kiwi = m3.make_kiwi(workers)
-            tokenize = lambda sents: m3.kiwi_batch(kiwi.tokenize, list(sents), workers)  # noqa: E731
+            kiwi = common.make_kiwi(workers)
+            tokenize = lambda sents: common.kiwi_batch(kiwi.tokenize, list(sents), workers)  # noqa: E731
         self._tokenize = tokenize
 
     def match(self, tokens: Sequence[Token]) -> dict[str, list[str]]:
@@ -245,7 +245,7 @@ class ClaimDetector:
 @dataclass(frozen=True)
 class ClaimRules:
     min_chars: int = 10                      # 이보다 짧은 문장은 판정할 내용이 거의 없다
-    max_tokens: int = m3.MAX_CLAIM_TOKENS    # 3.3 〈표 3.8〉 claim 128토큰 이하
+    max_tokens: int = common.MAX_CLAIM_TOKENS    # 3.3 〈표 3.8〉 claim 128토큰 이하
 
 
 def judge_claims(sentences: list[str], detector: ClaimDetector, count_tokens: Callable[[list[str]], list[int]],
@@ -347,7 +347,7 @@ def assign_sentence_ids(df: pd.DataFrame) -> None:
     if n > 999_999:
         raise SystemExit(f"주장 문장 {n:,}개는 S- 6자리(999,999)를 넘습니다. --n_answers를 줄이세요.")
     df["sentence_id"] = None
-    df.loc[df["is_claim"], "sentence_id"] = [m3.sentence_id(i) for i in range(n)]
+    df.loc[df["is_claim"], "sentence_id"] = [common.sentence_id(i) for i in range(n)]
 
 
 def summarize(df: pd.DataFrame, answers: pd.DataFrame) -> dict:
@@ -374,7 +374,7 @@ def summarize(df: pd.DataFrame, answers: pd.DataFrame) -> dict:
 # ---------------------------------------------------------------- 실행
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data_version", default=m3.DATA_VERSION)
+    ap.add_argument("--data_version", default=common.DATA_VERSION)
     ap.add_argument("--n_answers", type=int, default=30_000, help="질환마다 고르게 뽑을 답변 수")
     ap.add_argument("--include_answers", type=Path, default=None,
                     help="answer_key 열이 있는 parquet. 이 답변은 항상 넣는다 (예: 위험 변형 원본 답변)")
@@ -383,7 +383,7 @@ def main() -> None:
     ap.add_argument("--minhash_threshold", type=float, default=0.9, help="2.1 DQ-02: 중복 문장 제거")
     ap.add_argument("--no_minhash", action="store_true", help="MinHash 중복 제거를 건너뜀 (글자가 같은 문장은 뺌)")
     ap.add_argument("--splitter", choices=["kss", "kiwi", "regex"], default="kss", help="3.3: KSS 문장 분리")
-    ap.add_argument("--kss_backend", choices=KSS_BACKENDS, default="fast", help="M3문단_설명.md 5절 4번")
+    ap.add_argument("--kss_backend", choices=KSS_BACKENDS, default="fast", help="M2문단_설명.md 5절 4번")
     ap.add_argument("--tokenizer", default="klue/roberta-base", help="토큰 수를 셀 토크나이저 ('chars' = 어림)")
     ap.add_argument("--workers", type=int, default=0, help="문장 분리·Kiwi 병렬 수 (0 = 자동)")
     ap.add_argument("--batch_size", type=int, default=512, help="문장 분리기에 한 번에 넘길 답변 수 (진행 표시 단위)")
@@ -434,7 +434,7 @@ def main() -> None:
             "data_version"]
     df = df[cols]
 
-    out_dir = m3.data_path("sentences", m3.output_version(a.data_version, a.smoke))
+    out_dir = common.data_path("sentences", common.output_version(a.data_version, a.smoke))
     write_parquet(df, out_dir / "sentences.parquet")
     detector.save(out_dir / "claim_lexicon.json")
     meta_out = {
@@ -446,7 +446,7 @@ def main() -> None:
         "answers": st_ans, **st_dup, **summarize(df, ans), "seconds": round(time.time() - t0, 1),
     }
     write_json(out_dir / "meta.json", meta_out)
-    write_json(m3.STATS_DIR / ("stats_m3_sentences_smoke.json" if a.smoke else "stats_m3_sentences.json"), meta_out)
+    write_json(common.STATS_DIR / ("stats_m2_sentences_smoke.json" if a.smoke else "stats_m2_sentences.json"), meta_out)
     log.info("문장 %d개 중 주장 문장 %d개 (%.1f%%) → %s  (%.0f초)", len(df), meta_out["claims"],
              100 * meta_out["claim_rate"], out_dir, meta_out["seconds"])
     log.info("기준별 주장 문장 수: %s", meta_out["claims_by_criterion"])
