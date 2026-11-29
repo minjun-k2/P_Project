@@ -131,6 +131,7 @@ python ai/training/m2/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 5
 | `m2/baselines.py` | BM25 k1 · b 고르기 (Recall@5) | [M2기준선_설명.md](m2/M2기준선_설명.md) |
 | `m2/m2_evidence.py` | M2 학습 데이터에 근거 · M1 결과 글 · 근거 일치 보조 라벨 붙이기, 입력 맞추기(`M2InputBuilder` · `m1_text`, `train_m2.py`와 워커가 같이 씀) | [M2근거입력_설명.md](m2/M2근거입력_설명.md) |
 | `m2/compare_gpt.py` | GPT · GPT + RAG · 팀 모델 비교 | [M2비교_설명.md](m2/M2비교_설명.md) |
+| `m2/predict_m2.py` | 학습한 M2로 문장마다 위험 5분류 · 근거 일치 예측과 걸린 시간 → `compare_gpt.py --team_preds` 입력 | [M2비교_설명.md](m2/M2비교_설명.md) |
 
 ```bash
 pip install -r ai/training/m2/requirements.txt

@@ -1,6 +1,7 @@
-# M2 근거 폴더(근거 문서 · BM25 근거 검색 · M2 근거 입력 · GPT 비교). Python 3.10 이상.
+# M2 폴더 중 근거 쪽(근거 문서 · BM25 근거 검색 · M2 근거 입력 · GPT 비교). Python 3.10 이상.
 # M1(requirements-m1.txt) · ai/collector와 겹치는 패키지는 같은 버전으로 맞춘다(추론 워커가 한 환경에서 돌기 때문).
-# 모델 학습이 없어 torch는 필요 없다. transformers는 KLUE-RoBERTa 토크나이저(근거 100토큰 · M2 입력 512토큰)에만 쓴다.
+# 근거 쪽은 모델 학습이 없어 torch가 필요 없다. M2 학습(train_m2.py · build_m2_data.py)은 ../requirements-m1.txt를 쓴다.
+# transformers는 KLUE-RoBERTa 토크나이저(근거 100토큰 · M2 입력 512토큰)에만 쓴다.
 # compare_gpt.py는 표준 라이브러리로 GPT API를 부른다.
 transformers==4.57.1
 huggingface_hub==0.36.2
