@@ -3,7 +3,8 @@
 - 모델 폴더: ai/training/export_m1_onnx.py가 만든 것(model.onnx · tokenizer.json · meta.json). meta.json의 파일 해시를
   확인하고 읽는다(702 파일 없음 · 703 해시 다름 · 704 버전 다름·읽기 실패)
 - 토크나이저: tokenizers 라이브러리로 tokenizer.json을 읽는다(transformers 없이). 변환 스크립트가 같은 방법으로 검증함
-- 확률: softmax(urgency_logits / temperature). 온도와 즉시 119 기준값은 meta.json(검증 묶음에서 정함)
+- 확률: softmax(urgency_logits / temperature + bias). 온도·등급별 보정값(bias, urgency_order 순서)·즉시 119 기준값은
+  meta.json(검증 묶음에서 정함, ai/training/calibrate_m1.py). bias가 없는 예전 모델 폴더는 0으로 본다
 - M2 쪽(금지어 목록·BM25 근거)은 아직 기준선 엔진과 같다. 미세조정 M2 ONNX가 나오면 m2_scores만 바꾼다
 """
 from __future__ import annotations
@@ -52,12 +53,16 @@ class OnnxEngine(BaselineEngine):
         self.meta = meta
         self.order = list(order)
         self.temperature = float(meta.get("temperature", 1.0))
+        bias = meta.get("bias") or [0.0] * len(self.order)
+        if len(bias) != len(self.order):
+            raise ModelLoadError(704, f"meta.json bias 개수가 urgency_order와 다름: {len(bias)}")
+        self.bias = np.asarray(bias, dtype=np.float64)
 
     def m1_probs(self, question: str) -> Dict[str, float]:
         e = self.tok.encode(question or "")
         ids = np.array([e.ids], dtype=np.int64)
         mask = np.array([e.attention_mask], dtype=np.int64)
-        z = self.sess.run(["urgency_logits"], {"input_ids": ids, "attention_mask": mask})[0][0] / self.temperature
+        z = self.sess.run(["urgency_logits"], {"input_ids": ids, "attention_mask": mask})[0][0] / self.temperature + self.bias
         p = np.exp(z - z.max())
         p = p / p.sum()
         return {lvl: float(v) for lvl, v in zip(self.order, p)}

@@ -1,7 +1,7 @@
 """M1 int8 ONNX(워커가 쓰는 모델)를 보정 확률로 검증·시험 묶음에서 잰다: AUC·민감도·특이도·보정 정도.
 
 export_m1_onnx.py가 만든 폴더(model.onnx · tokenizer.json · meta.json)를 그대로 읽는다.
-온도(temperature)와 즉시 119 기준값은 meta.json 것(검증 묶음에서 정한 값)을 쓰고, 시험 묶음으로는 아무것도 고르지 않는다.
+온도(temperature)·등급별 보정(bias, 있으면)·즉시 119 기준값은 meta.json 것(검증 묶음에서 정한 값)을 쓰고, 시험 묶음으로는 아무것도 고르지 않는다.
 
 재는 것 (멘토링 지적: AUC·민감도·특이도 / 보완 확정 11/27: AUC는 '즉시 119 대 나머지')
   - AUC(ROC), PR-AUC: 즉시 119 확률로 '즉시 119 대 나머지'
@@ -51,9 +51,10 @@ def nll(probs: np.ndarray, y: np.ndarray) -> float:
     return round(float(-np.log(np.clip(probs[np.arange(len(y)), y], 1e-12, None)).mean()), 4)
 
 
-def evaluate(logits, y, region, emg, temp, thr) -> dict:
+def evaluate(logits, y, region, emg, temp, thr, bias=None) -> dict:
     from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
-    raw, cal = softmax(logits), softmax(logits / temp)
+    bias = np.zeros(logits.shape[1]) if bias is None else np.asarray(bias, dtype=np.float64)
+    raw, cal = softmax(logits), softmax(logits / temp + bias)
     is_emg = y == emg
     p = cal[:, emg]
     flag = p >= thr
@@ -98,11 +99,12 @@ def main(argv=None) -> int:
     code_to_i = {c: i for i, c in enumerate(order)}
     emg = code_to_i[URG_CODE[EMG]]
     temp, thr = float(meta["temperature"]), float(meta["thresholds"]["IMMEDIATE_119"])
+    bias = meta.get("bias")  # 등급별 보정(calibrate_m1.py). 없으면 온도만
     tok = worker_tokenizer(os.path.join(a.model_dir, "tokenizer.json"), int(meta.get("max_len", 256)))
     pad_id = tok.token_to_id("[PAD]")
     sess = ort_session(os.path.join(a.model_dir, "model.onnx"))
 
-    res = {"build_key": meta["build_key"], "temperature": temp, "threshold_IMMEDIATE_119": thr,
+    res = {"build_key": meta["build_key"], "temperature": temp, "bias": bias, "threshold_IMMEDIATE_119": thr,
            "note": "온도·기준값은 검증 묶음에서 정한 값(meta.json). 시험 묶음은 재기만 함", "splits": {}}
     for s in a.splits.split(","):
         d = pd.read_parquet(os.path.join(DATA_DIR, "processed", "m1", f"urgency_{s}.parquet"),
@@ -112,7 +114,7 @@ def main(argv=None) -> int:
         y = d["label"].map(lambda u: code_to_i[URG_CODE[u]]).to_numpy()
         t0 = time.time()
         logits = ort_logits(sess, tok, d["text"].tolist(), pad_id)
-        res["splits"][s] = evaluate(logits, y, d["region"].fillna("?").to_numpy(), emg, temp, thr)
+        res["splits"][s] = evaluate(logits, y, d["region"].fillna("?").to_numpy(), emg, temp, thr, bias)
         res["splits"][s]["seconds"] = round(time.time() - t0, 1)
         if a.save_logits and not a.limit:
             sys.path.insert(0, os.path.join(REPO, "ai", "rules"))

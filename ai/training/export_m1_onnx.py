@@ -9,9 +9,10 @@ train_m1.py가 만든 폴더(model.pt · 토크나이저 · labels.json)를 받�
   3. 검증 묶음(urgency_valid)으로 원래 모델(PyTorch) · ONNX fp32 · ONNX int8을 비교한다
      - 응급도 Macro-F1·즉시 119 재현율이 원래 모델보다 1%p 넘게 떨어지면 '기준 넘음'으로 알린다(성능 하락 확인 기준)
      - int8 쪽은 워커와 같은 토크나이저(tokenizers 라이브러리, tokenizer.json)로 한 문장씩 돌려, 서비스와 똑같은 조건으로 잰다
-  4. 확률 보정(temperature scaling): 검증 묶음에서 int8 출력의 음의 로그우도가 가장 작은 온도 T를 찾는다
+  4. 확률 보정: 검증 묶음에서 int8 출력의 음의 로그우도가 가장 작은 온도 T와 등급별 치우침 bias를 찾는다
+     softmax(logits / T + bias). 온도만으로는 즉시 119 가중치로 생긴 쏠림이 안 고쳐져서 bias를 더함(12/1, calibrate_m1.py)
   5. 즉시 119 기준값: 보정한 확률로 검증 묶음 즉시 119 재현율이 0.90이 되는 값(train_m1.py threshold_for_recall과 같은 방법)
-  6. meta.json에 라벨 순서·온도·기준값·지표·파일 해시를 남긴다(워커가 해시를 확인하고 읽음: 702·703·704)
+  6. meta.json에 라벨 순서·온도·bias·기준값·지표·파일 해시를 남긴다(워커가 해시를 확인하고 읽음: 702·703·704)
 
 실행 (저장소 루트에서, Colab이면 !python …)
   python ai/training/export_m1_onnx.py --src models/m1/v0 --build_key 20261128-01
@@ -67,7 +68,7 @@ def threshold_for_recall(p_emg: np.ndarray, is_emg: np.ndarray, target: float = 
 
 
 def fit_temperature(logits: np.ndarray, y: np.ndarray) -> float:
-    """음의 로그우도가 가장 작은 온도 T (0.05~10). logits/T에 softmax"""
+    """음의 로그우도가 가장 작은 온도 T (0.05~10). logits/T에 softmax. (12/1부터 main은 calibrate_m1.fit의 온도+bias를 씀)"""
     from scipy.optimize import minimize_scalar
 
     def nll(t):
@@ -248,8 +249,12 @@ def main(argv=None) -> int:
         p_pt, p_32, p_8 = softmax(l_pt), softmax(l_32), softmax(l_8)
 
     print("4/5 확률 보정·기준값")
-    temp = fit_temperature(l_8, y)
-    p_cal = softmax(l_8 / temp)
+    # 온도 + 등급별 치우침(bias): 학습 때 즉시 119 가중치로 생긴 쏠림을 되돌려 확률 값이 실제 비율과 맞게(calibrate_m1.py와 같은 방법)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from calibrate_m1 import fit as fit_calibration  # noqa: PLC0415
+    temp, bias = fit_calibration(l_8.astype(np.float64), y, with_bias=True)
+    temp, bias = round(temp, 4), [round(float(b), 4) for b in bias]
+    p_cal = softmax(l_8 / temp + np.asarray(bias))
     thr = threshold_for_recall(p_cal[:, emg], y == emg)
     m_pt, m_32, m_8 = scores(y, p_pt, emg), scores(y, p_32, emg), scores(y, p_8, emg)
     m_cal = scores(y, p_cal, emg, thr)
@@ -274,7 +279,8 @@ def main(argv=None) -> int:
         "labels": {"urgency": URG_CODE, "urgency_order": [URG_CODE[u] for u in labels["urgency"]],
                    "dept": labels["dept"]},
         "inputs": ["input_ids", "attention_mask"], "outputs": ["urgency_logits", "dept_logits"],
-        "max_len": max_len, "temperature": temp, "thresholds": {"IMMEDIATE_119": thr},
+        "max_len": max_len, "temperature": temp, "bias": bias, "thresholds": {"IMMEDIATE_119": thr},
+        "calibration_rule": "검증 묶음 음의 로그우도가 가장 작은 softmax(logits / temperature + bias), bias 합 0",
         "threshold_rule": f"검증 묶음 보정 확률로 즉시 119 재현율 {TARGET_RECALL}",
         "metrics": metrics,
         "versions": {"torch": torch.__version__, "transformers": transformers.__version__,
@@ -287,7 +293,7 @@ def main(argv=None) -> int:
 
     print(json.dumps({k: metrics[k] for k in ("torch", "onnx_int8", "int8_drop_vs_torch", "latency_ms_int8")},
                      ensure_ascii=False))
-    print(f"온도 {temp}, 즉시 119 기준값 {thr} (보정 후 검증 재현율 {m_cal['emergency_recall_at_threshold']}, "
+    print(f"온도 {temp}, 등급별 보정 {bias}, 즉시 119 기준값 {thr} (보정 후 검증 재현율 {m_cal['emergency_recall_at_threshold']}, "
           f"정밀도 {m_cal['emergency_precision_at_threshold']})")
     print(f"{'통과' if ok else '기준 넘음'}: int8이 원래 모델보다 Macro-F1 {drop['macro_f1']:+.4f}, "
           f"즉시 119 재현율 {drop['emergency_recall']:+.4f} 낮음 (기준 {MAX_DROP})")

@@ -15,6 +15,10 @@ eval_m1_onnx.py --save_logits가 만든 data/stats/m1_logits_<build_key>_{valid,
 
 실행: python ai/training/calibrate_m1.py --build_key 20261128-01
 출력: data/stats/stats_m1_calib_<build_key>.json (숫자만)
+
+새 보정을 넣은 모델 폴더 만들기 (model.onnx · tokenizer.json은 그대로 복사, meta.json만 바꿈):
+     python ai/training/calibrate_m1.py --build_key 20261128-01 --write_model_dir data/models/m1/20261201-01
+     → meta.json의 temperature · bias · thresholds.IMMEDIATE_119(검증 재현율 0.90, export_m1_onnx.py와 같은 0.01 간격)
 """
 from __future__ import annotations
 
@@ -99,6 +103,8 @@ def main(argv=None) -> int:
 
     ap = argparse.ArgumentParser(description="M1 보정 비교·기준값 표·M1+규칙 AUC")
     ap.add_argument("--build_key", required=True)
+    ap.add_argument("--src_model_dir", help="원래 모델 폴더 (기본 data/models/m1/<build_key>)")
+    ap.add_argument("--write_model_dir", help="새 보정(온도+bias)을 넣은 모델 폴더를 여기 만든다. 폴더 이름이 새 build_key")
     a = ap.parse_args(argv)
 
     va, te = load(a.build_key, "valid"), load(a.build_key, "test")
@@ -171,7 +177,47 @@ def main(argv=None) -> int:
     json.dump(res, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps(res, ensure_ascii=False, indent=1))
     print("저장:", path)
+    if a.write_model_dir:
+        write_model_dir(a, methods["temperature_bias"], va, res)
     return 0
+
+
+def write_model_dir(a, tb, va: dict, res: dict) -> None:
+    """원래 폴더의 model.onnx · tokenizer.json을 복사하고 meta.json에 온도·bias·기준값을 새로 적는다(파일 해시는 같음)."""
+    import shutil
+    import sys
+    import time
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from export_m1_onnx import threshold_for_recall  # noqa: PLC0415
+
+    src = a.src_model_dir or os.path.join(DATA_DIR, "models", "m1", a.build_key)
+    meta = json.load(open(os.path.join(src, "meta.json"), encoding="utf-8"))
+    if meta.get("build_key") != a.build_key:
+        raise SystemExit(f"원래 폴더 build_key가 다릅니다: {meta.get('build_key')} != {a.build_key}")
+    out = a.write_model_dir.rstrip("/")
+    if os.path.exists(os.path.join(out, "meta.json")):
+        raise SystemExit(f"이미 있는 폴더입니다(덮어쓰지 않음): {out}")
+    t, b = tb
+    temp, bias = round(t, 4), [round(float(x), 4) for x in b]
+    emg = int(va["emg"])
+    pv = softmax(va["logits"] / temp + np.asarray(bias))
+    thr = threshold_for_recall(pv[:, emg], va["y"] == emg)
+    os.makedirs(out, exist_ok=True)
+    for name in meta["files"]:
+        shutil.copy2(os.path.join(src, name), os.path.join(out, name))
+    cal = res["calibration"]
+    meta.update({
+        "build_key": os.path.basename(out), "temperature": temp, "bias": bias, "thresholds": {"IMMEDIATE_119": thr},
+        "calibration_rule": "검증 묶음 음의 로그우도가 가장 작은 softmax(logits / temperature + bias), bias 합 0",
+        "calibrated_from": {"build_key": a.build_key, "old_temperature": meta.get("temperature"),
+                            "old_thresholds": meta.get("thresholds"),
+                            "test_ece_immediate": {"before": cal["temperature"]["test"]["ece_immediate"],
+                                                   "after": cal["temperature_bias"]["test"]["ece_immediate"]}},
+        "created": time.strftime("%Y-%m-%d %H:%M"),
+    })
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    print(f"새 모델 폴더: {out}  온도 {temp}, bias {bias}, 즉시 119 기준값 {thr}")
 
 
 if __name__ == "__main__":
