@@ -47,7 +47,11 @@ class ConsultationPrivacyTest {
         };
         return new ConsultationService(accounts, repository,
                 new ConsultationPreprocessor(masker, new EmergencyRuleDetector()), masker,
-                new QuestionRateLimiter(), new CheckProcessingService(), null, new ObjectMapper());
+                new QuestionRateLimiter(), new CheckProcessingService(), null, new ObjectMapper(),
+                new ConsultationLlmService(new kr.gachon.guardrail.llm.OpenAiClient(
+                        new kr.gachon.guardrail.llm.OpenAiSettings("", "", 8192, 1024, 3, 25, false,
+                                new org.springframework.core.env.StandardEnvironment()), new ObjectMapper()),
+                        repository, accounts, masker, new ObjectMapper(), new org.springframework.jdbc.datasource.DataSourceTransactionManager()));
     }
 
     private static class MetadataOnlyRepository extends ConsultationRepository {

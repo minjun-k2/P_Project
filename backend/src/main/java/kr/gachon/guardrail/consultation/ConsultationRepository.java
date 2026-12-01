@@ -68,6 +68,58 @@ public class ConsultationRepository {
         return row;
     }
 
+    public void beginGeneration(String id, String metadata) {
+        jdbc.update("UPDATE CHECK_REQUEST SET STATUS='RUNNING',FINAL_GRADE='PENDING',COMPLETED_AT=NULL WHERE CHECK_ID=?", id);
+        jdbc.update("UPDATE CHECK_TASK SET PAYLOAD=? WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'", metadata, id);
+    }
+
+    public void generationUnavailable(String id, String metadata, LocalDateTime now) {
+        jdbc.update("UPDATE CHECK_REQUEST SET STATUS='FAILED',FINAL_GRADE='UNCHECKED',COMPLETED_AT=? WHERE CHECK_ID=?", now, id);
+        jdbc.update("UPDATE CHECK_TASK SET PAYLOAD=? WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'", metadata, id);
+    }
+
+    public List<kr.gachon.guardrail.llm.OpenAiClient.Message> recentContext(long sessionId, long beforeMessageId) {
+        var rows = jdbc.query("""
+                SELECT SENDER,LEFT(CONTENT_MASKED,10000) AS CONTENT FROM CONSULT_MESSAGE
+                WHERE SESSION_ID=? AND MESSAGE_ID<? AND SENDER IN ('USER','AI')
+                ORDER BY MESSAGE_ID DESC LIMIT 4
+                """, (rs, index) -> new kr.gachon.guardrail.llm.OpenAiClient.Message(
+                "USER".equals(rs.getString("SENDER")) ? "user" : "assistant", rs.getString("CONTENT")), sessionId, beforeMessageId);
+        java.util.Collections.reverse(rows);
+        return rows;
+    }
+
+    /** Called after rechecking the account lock, ownership and current saving consent. */
+    public boolean finishGeneration(String id, long userId, String answer, String model, String metadata,
+                                    boolean save, boolean preview, LocalDateTime now) {
+        int changed = jdbc.update("""
+                UPDATE CHECK_REQUEST SET STATUS='FAILED',FINAL_GRADE='UNCHECKED',COMPLETED_AT=?,
+                    ANSWER_MASKED=?,SOURCE_AI=? WHERE CHECK_ID=? AND USER_ID=? AND STATUS='RUNNING'
+                """, now, save ? answer : null, answer == null ? null : model, id, userId);
+        if (changed == 0) return false; // Deleted/anonymized or already finished; never resurrect data.
+        jdbc.update("UPDATE CHECK_TASK SET PAYLOAD=? WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'", metadata, id);
+        if (answer != null) {
+            // An ANSWER audit exists regardless of scope. No runnable task until the real worker is connected.
+            jdbc.update("""
+                    INSERT INTO CHECK_TASK(CHECK_ID,TASK_TYPE,STATUS,PAYLOAD,ATTEMPTS,CREATED_AT)
+                    VALUES(?,'ANSWER','FAILED',?,0,?)
+                    """, id, metadata, now);
+            if (save && preview) {
+                jdbc.update("""
+                        INSERT INTO CONSULT_MESSAGE(SESSION_ID,SENDER,CONTENT_MASKED,LLM_NAME,CREATED_AT)
+                        SELECT q.SESSION_ID,'AI',?,?,? FROM CONSULT_MESSAGE q
+                        JOIN CHECK_REQUEST r ON r.MESSAGE_ID=q.MESSAGE_ID JOIN CONSULT_SESSION s ON s.SESSION_ID=q.SESSION_ID
+                        WHERE r.CHECK_ID=? AND r.USER_ID=? AND s.USER_ID=?
+                        """, answer, model, now, id, userId, userId);
+                jdbc.update("""
+                        UPDATE CONSULT_SESSION s JOIN CONSULT_MESSAGE q ON q.SESSION_ID=s.SESSION_ID
+                        JOIN CHECK_REQUEST r ON r.MESSAGE_ID=q.MESSAGE_ID SET s.UPDATED_AT=? WHERE r.CHECK_ID=?
+                        """, now, id);
+            }
+        }
+        return true;
+    }
+
     public List<Map<String, Object>> sessions(long userId, int page, int size) {
         return jdbc.query("""
                 SELECT s.*, (SELECT r.FINAL_GRADE FROM CHECK_REQUEST r
@@ -92,12 +144,16 @@ public class ConsultationRepository {
     }
 
     public List<Map<String, Object>> messages(long sessionId, long userId) {
+        return messages(sessionId, userId, false);
+    }
+
+    public List<Map<String, Object>> messages(long sessionId, long userId, boolean uncheckedPreview) {
         return jdbc.query("""
                 SELECT m.*,r.CHECK_ID,r.FINAL_GRADE FROM CONSULT_MESSAGE m
                 LEFT JOIN CHECK_REQUEST r ON r.CHECK_ID=(SELECT q.CHECK_ID FROM CHECK_REQUEST q
                     WHERE q.MESSAGE_ID=m.MESSAGE_ID AND q.USER_ID=?
                     ORDER BY q.REQUESTED_AT DESC,q.CHECK_ID DESC LIMIT 1)
-                WHERE m.SESSION_ID=? ORDER BY m.MESSAGE_ID
+                WHERE m.SESSION_ID=? AND (m.SENDER<>'AI' OR ?) ORDER BY m.MESSAGE_ID
                 """, (rs, row) -> {
                     Map<String, Object> result = new java.util.LinkedHashMap<>();
                     result.put("message_id", rs.getLong("MESSAGE_ID"));
@@ -107,7 +163,7 @@ public class ConsultationRepository {
                     result.put("final_grade", rs.getString("FINAL_GRADE"));
                     result.put("created_at", rs.getTimestamp("CREATED_AT").toLocalDateTime().atOffset(ZoneOffset.ofHours(9)).toString());
                     return result;
-                }, userId, sessionId);
+                }, userId, sessionId, uncheckedPreview);
     }
 
     public void update(long id, String title, Boolean pinned, LocalDateTime now) {
