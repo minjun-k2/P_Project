@@ -13,6 +13,8 @@ export_m1_onnx.py가 만든 폴더(model.onnx · tokenizer.json · meta.json)를
 실행: python ai/training/eval_m1_onnx.py --model_dir data/models/m1/20261128-01
 입력: data/processed/m1/urgency_{valid,test}.parquet (text·label·region)
 출력: data/stats/stats_m1_eval_<build_key>.json (숫자만)
+     --save_logits: data/stats/m1_logits_<build_key>_<split>.npz (점수·정답·지역·응급 단어 규칙 결과, 글 원문 없음)
+                    → calibrate_m1.py가 이걸 읽어 다시 돌리지 않고 보정·기준값 표·M1+규칙 AUC를 낸다
 """
 from __future__ import annotations
 
@@ -88,6 +90,7 @@ def main(argv=None) -> int:
     ap.add_argument("--model_dir", required=True, help="export_m1_onnx.py 결과 폴더")
     ap.add_argument("--splits", default="valid,test")
     ap.add_argument("--limit", type=int, default=0, help="묶음마다 이 개수로 줄임(동작 확인용, 0 = 전부)")
+    ap.add_argument("--save_logits", action="store_true", help="묶음별 점수·정답·지역·규칙 결과를 npz로 저장")
     a = ap.parse_args(argv)
 
     meta = json.load(open(os.path.join(a.model_dir, "meta.json"), encoding="utf-8"))
@@ -111,6 +114,14 @@ def main(argv=None) -> int:
         logits = ort_logits(sess, tok, d["text"].tolist(), pad_id)
         res["splits"][s] = evaluate(logits, y, d["region"].fillna("?").to_numpy(), emg, temp, thr)
         res["splits"][s]["seconds"] = round(time.time() - t0, 1)
+        if a.save_logits and not a.limit:
+            sys.path.insert(0, os.path.join(REPO, "ai", "rules"))
+            from emergency_rule import EmergencyRule  # noqa: PLC0415
+            rule = EmergencyRule()
+            os.makedirs(STATS_DIR, exist_ok=True)
+            np.savez(os.path.join(STATS_DIR, f"m1_logits_{meta['build_key']}_{s}.npz"),
+                     logits=logits.astype(np.float32), y=y, emg=emg, region=d["region"].fillna("?").to_numpy().astype(str),
+                     rule=np.array([rule.check(t)["emergency"] for t in d["text"]], dtype=bool))
         print(s, json.dumps({k: v for k, v in res["splits"][s].items() if k != "sensitivity_by_region"},
                             ensure_ascii=False), flush=True)
 
