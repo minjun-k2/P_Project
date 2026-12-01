@@ -188,7 +188,7 @@ def write_model_dir(a, tb, va: dict, res: dict) -> None:
     import sys
     import time
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from export_m1_onnx import threshold_for_recall  # noqa: PLC0415
+    from export_m1_onnx import scores, threshold_for_recall  # noqa: PLC0415
 
     src = a.src_model_dir or os.path.join(DATA_DIR, "models", "m1", a.build_key)
     meta = json.load(open(os.path.join(src, "meta.json"), encoding="utf-8"))
@@ -206,7 +206,11 @@ def write_model_dir(a, tb, va: dict, res: dict) -> None:
     for name in meta["files"]:
         shutil.copy2(os.path.join(src, name), os.path.join(out, name))
     cal = res["calibration"]
+    # 보정 확률로 잰 칸만 새 보정으로 다시 잰다(검증 묶음). 나머지 metrics는 보정 전 모델 성질이라 모델 파일이 같으면 그대로 맞다
+    metrics = dict(meta.get("metrics", {}))
+    metrics["onnx_int8_calibrated"] = scores(va["y"], pv, emg, thr)
     meta.update({
+        "metrics": metrics,
         "build_key": os.path.basename(out), "temperature": temp, "bias": bias, "thresholds": {"IMMEDIATE_119": thr},
         "calibration_rule": "검증 묶음 음의 로그우도가 가장 작은 softmax(logits / temperature + bias), bias 합 0",
         "calibrated_from": {"build_key": a.build_key, "old_temperature": meta.get("temperature"),
