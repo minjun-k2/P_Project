@@ -4,6 +4,7 @@ import { retainEmergency } from '../../api/emergency.ts';
 import type { EmergencyInfo } from '../../api/emergency.ts';
 import { isProcessing, toCheckView } from './result.ts';
 import type { CheckView } from './result.ts';
+import type { HistoryApi } from '../../api/history.ts';
 
 export interface ChatTurn {
   id: number;
@@ -12,6 +13,9 @@ export interface ChatTurn {
   checkId: string | null;
   result: CheckView | null;
   error: string | null;
+  storedAnswer?: string;
+  systemMessages?: string[];
+  storedSessionId?: number;
 }
 
 export interface ConversationSnapshot {
@@ -21,6 +25,8 @@ export interface ConversationSnapshot {
   busy: boolean;
   error: string | null;
   blockedUntil: number;
+  title: string | null;
+  loadingHistory: boolean;
 }
 
 export function questionError(question: string): string | null {
@@ -34,20 +40,21 @@ const uncertain = '전송 결과를 확인하지 못했습니다. 서버가 접�
 /** In-memory chat only. No raw question, answer, check result or session ID is persisted. */
 export class Conversation {
   private snapshot: ConversationSnapshot = {
-    turns: [], sessionId: null, emergency: null, busy: false, error: null, blockedUntil: 0,
+    turns: [], sessionId: null, emergency: null, busy: false, error: null, blockedUntil: 0, title: null, loadingHistory: false,
   };
   private listeners = new Set<() => void>();
   private active = false;
   private version = 0;
   private nextId = 0;
   private operation: { turnId: number; method: 'POST' | 'GET'; abort: AbortController } | null = null;
+  private openingSessionId: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private polls = 0;
   private readonly intervalMs: number;
   private readonly maxPolls: number;
 
   constructor(private readonly api: Pick<ConsultationApi, 'send' | 'check'>,
-    policy: { intervalMs?: number; maxPolls?: number } = {}) {
+    policy: { intervalMs?: number; maxPolls?: number } = {}, private readonly history?: Pick<HistoryApi, 'detail'>) {
     this.intervalMs = policy.intervalMs ?? 1500;
     this.maxPolls = policy.maxPolls ?? 40;
   }
@@ -74,6 +81,7 @@ export class Conversation {
     this.timer = null;
     this.operation?.abort.abort();
     this.operation = null;
+    this.openingSessionId = null;
   }
 
   pause() {
@@ -84,7 +92,8 @@ export class Conversation {
       if (turn.phase === 'checking') return { ...turn, phase: 'paused' as const };
       return turn;
     });
-    this.publish({ turns, busy: false });
+    this.publish({ turns, busy: false, loadingHistory: false,
+      ...(this.snapshot.loadingHistory ? { error: '기록 불러오기를 중단했습니다. 기록 목록에서 다시 선택해 주세요.' } : {}) });
   }
 
   resume() {
@@ -100,15 +109,90 @@ export class Conversation {
   newConversation() {
     this.stopOperation();
     this.polls = 0;
-    this.publish({ turns: [], sessionId: null, emergency: null, busy: false, error: null });
+    this.publish({ turns: [], sessionId: null, emergency: null, busy: false, error: null, title: null, loadingHistory: false });
     // A known Retry-After remains effective across a new chat for the same account.
   }
 
   dispose() {
     this.active = false;
     this.stopOperation();
-    this.snapshot = { turns: [], sessionId: null, emergency: null, busy: false, error: null, blockedUntil: 0 };
+    this.snapshot = { turns: [], sessionId: null, emergency: null, busy: false, error: null, blockedUntil: 0, title: null, loadingHistory: false };
     this.listeners.clear();
+  }
+
+  forgetHistory(deletedId: number | null) {
+    const includesSaved = this.snapshot.turns.some(turn => turn.storedSessionId !== undefined
+      && (deletedId === null || turn.storedSessionId === deletedId));
+    if (!includesSaved && (deletedId === null ? this.snapshot.sessionId === null && this.openingSessionId === null
+      : deletedId !== this.snapshot.sessionId && deletedId !== this.openingSessionId)) return;
+    this.stopOperation();
+    // Erase deleted content and IDs immediately; an emergency instruction remains valid.
+    this.publish({ turns: [], sessionId: null, title: null, loadingHistory: false, busy: false, error: null });
+  }
+
+  updateHistoryTitle(sessionId: number, title: string) {
+    if (this.snapshot.sessionId === sessionId) this.publish({ title });
+  }
+
+  async openHistory(sessionId: number): Promise<boolean> {
+    if (!this.active || !this.history) return false;
+    this.stopOperation();
+    const version = this.version;
+    const abort = new AbortController();
+    this.operation = { turnId: 0, method: 'GET', abort };
+    this.openingSessionId = sessionId;
+    this.publish({ busy: true, loadingHistory: true, error: null, turns: this.snapshot.turns.map(turn =>
+      turn.phase === 'sending' ? { ...turn, phase: 'request-error', error: uncertain }
+        : turn.phase === 'checking' ? { ...turn, phase: 'paused' } : turn) });
+    try {
+      const detail = await this.history.detail(sessionId, abort.signal);
+      if (!this.active || version !== this.version) return false;
+      const turns: ChatTurn[] = [];
+      for (const message of detail.messages) {
+        if (message.sender === 'USER') {
+          turns.push({ id: ++this.nextId, question: message.content, checkId: message.check_id, phase: 'settled', result: null, error: null, storedSessionId: sessionId });
+        } else {
+          let turn = turns.at(-1);
+          if (!turn) { turn = { id: ++this.nextId, question: '', checkId: message.check_id, phase: 'settled', result: null, error: null, storedSessionId: sessionId }; turns.push(turn); }
+          if (!turn.checkId) turn.checkId = message.check_id;
+          if (message.sender === 'AI') turn.storedAnswer = [turn.storedAnswer, message.content].filter(Boolean).join('\n');
+          else turn.systemMessages = [...(turn.systemMessages ?? []), message.content];
+        }
+      }
+      this.publish({ sessionId, title: detail.title, turns });
+      // One sequential GET per saved check. Old summary grades never establish inspection completion.
+      for (const turn of turns) {
+        if (!turn.checkId) continue;
+        try {
+          const response = await this.api.check(turn.checkId, abort.signal);
+          if (!this.active || version !== this.version) return false;
+          const view = toCheckView(response);
+          this.updateTurn(turn.id, { result: view }, { busy: true, emergency: retainEmergency(this.snapshot.emergency, view.emergency) });
+        } catch (error) {
+          if (!this.active || version !== this.version) return false;
+          this.updateTurn(turn.id, { phase: 'poll-error', error: errorMessage(error) }, { busy: true,
+            emergency: retainEmergency(this.snapshot.emergency, error instanceof ApiError ? error.emergency ?? null : null) });
+          break;
+        }
+      }
+      if (!this.active || version !== this.version) return false;
+      this.operation = null;
+      this.openingSessionId = null;
+      this.publish({ loadingHistory: false, busy: false });
+      const latest = this.snapshot.turns.at(-1);
+      if (latest?.result && isProcessing(latest.result) && latest.phase !== 'poll-error') {
+        this.polls = 0;
+        this.updateTurn(latest.id, { phase: 'checking' });
+        this.timer = setTimeout(() => { this.timer = null; void this.fetchResult(latest.id, version); }, this.intervalMs);
+      }
+      return true;
+    } catch (error) {
+      if (!this.active || version !== this.version) return false;
+      this.operation = null;
+      this.openingSessionId = null;
+      this.publish({ busy: false, loadingHistory: false, error: errorMessage(error) });
+      return false;
+    }
   }
 
   async send(question: string): Promise<boolean> {
@@ -132,7 +216,7 @@ export class Conversation {
       this.operation = null;
       const view = toCheckView(response);
       this.polls = 0;
-      this.updateTurn(id, { phase: 'checking', checkId: response.check_id, result: view }, {
+      this.updateTurn(id, { phase: 'checking', checkId: response.check_id, result: view, storedSessionId: response.session_id ?? undefined }, {
         sessionId: response.session_id, emergency: retainEmergency(this.snapshot.emergency, view.emergency),
       });
       // Exactly one GET also confirms terminal FAILED responses; never poll these indefinitely.
