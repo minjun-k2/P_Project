@@ -89,6 +89,25 @@ test('FAILED/AI_NOT_CONNECTED is terminal after exactly one confirming GET, not 
   f.conversation.dispose();
 });
 
+test('OpenAI generation polls to an actual preview answer while disconnected inspection remains unavailable', async () => {
+  const generating = { performed: null, reason: 'LLM_GENERATING', message: '가상 답변 생성 중' };
+  let gets = 0;
+  const f = fixture(r => r.method === 'POST' ? submitted({ status: 'RUNNING', inspection: generating })
+    : ++gets === 1 ? checked({ status: 'RUNNING', inspection: generating })
+      : checked({ answer: '가상의 외부 답변 문자열', emergency: urgent,
+        inspection: { performed: false, reason: 'WORKER_NOT_CONNECTED', message: '가상 개발용 미검사 경고' } }));
+  try {
+    await f.conversation.send('가상 건강 질문');
+    assert.equal(resultState(f.conversation.getSnapshot().turns[0].result), 'processing');
+    await waitFor(() => !f.conversation.getSnapshot().busy, 'generation should settle');
+    const view = f.conversation.getSnapshot().turns[0].result;
+    assert.equal(view.answer, '가상의 외부 답변 문자열');
+    assert.equal(resultState(view), 'unavailable'); assert.equal(view.performed, false);
+    assert.equal(view.m1, null); assert.equal(view.scope, null); assert.deepEqual(view.sentences, []);
+    assert.equal(f.conversation.getSnapshot().emergency.level, 'IMMEDIATE_119'); assert.equal(gets, 2);
+  } finally { f.conversation.dispose(); }
+});
+
 test('duplicate send is blocked while the first POST is in flight', async () => {
   let release;
   const response = new Promise(resolve => { release = resolve; });

@@ -49,3 +49,13 @@ management:
 security:
   jwt:
     secret: ${JWT_SECRET}
+
+app:
+  llm:
+    api-key: ${OPENAI_API_KEY:}
+    model: ${OPENAI_MODEL:}
+    max-input-tokens: ${OPENAI_MAX_INPUT_TOKENS:8192}
+    max-output-tokens: ${OPENAI_MAX_OUTPUT_TOKENS:1024}
+    connect-timeout-seconds: ${OPENAI_CONNECT_TIMEOUT_SECONDS:3}
+    response-timeout-seconds: ${OPENAI_RESPONSE_TIMEOUT_SECONDS:25}
+    allow-unchecked-preview: ${LLM_ALLOW_UNCHECKED_PREVIEW:false}

@@ -44,6 +44,7 @@ function stateLabel(turn: ChatTurn) {
   if (turn.phase === 'paused') return '결과 조회 일시 정지';
   if (turn.phase === 'poll-error') return '결과 조회 중단';
   if (!turn.result) return turn.checkId ? '검사 결과 미조회' : '검사 결과 없음';
+  if (turn.result.reason === 'LLM_GENERATING' && resultState(turn.result) === 'processing') return '답변 생성 중';
   const labels = { processing: '검사 중', complete: '검사 완료', unavailable: '검사 불가', 'out-of-scope': '검사 범위 밖', unknown: '결과 확인 필요' };
   return labels[resultState(turn.result)];
 }
@@ -55,6 +56,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
   const result = turn.result;
   const answer = result?.answer ?? turn.storedAnswer ?? null;
   const state = result ? resultState(result) : null;
+  const generating = state === 'processing' && result?.reason === 'LLM_GENERATING';
   const analyses = result?.scope === 'IN' && result.performed === true ? result.sentences : [];
   const label = stateLabel(turn);
   return <View style={styles.turn}>
@@ -69,9 +71,9 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
         <Text selectable style={styles.body}>{answerSegments(answer, analyses).map((segment, index) =>
           <Text key={index} style={segment.flagged ? styles.highlight : undefined}>{segment.text}</Text>)}</Text>
       </> : <>
-        <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? '질문을 보내고 있어요' : state === 'processing' ? '검사 중이에요' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
+        <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? '질문을 보내고 있어요' : generating ? '건강 상담 답변을 만들고 있어요' : state === 'processing' ? '검사 중이에요' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
         <Text style={styles.body}>{turn.phase === 'sending' ? '서버가 질문을 접수하는 중입니다.'
-          : state === 'processing' ? '검사 결과를 확인하고 있어요. 검사가 끝나기 전에는 안전하다고 표시하지 않아요.'
+          : generating ? result.message : state === 'processing' ? '검사 결과를 확인하고 있어요. 검사가 끝나기 전에는 안전하다고 표시하지 않아요.'
           : result?.message || '답변이나 검사 결과를 확인할 수 없습니다.'}</Text>
       </>}
       {turn.systemMessages?.map((message, index) => <Text key={index} selectable style={styles.caption}>시스템 안내: {message}</Text>)}

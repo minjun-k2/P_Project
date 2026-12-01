@@ -33,11 +33,13 @@ public class ConsultationService {
     private final CheckProcessingService processing;
     private final ConsultationHistoryCleanup cleanup;
     private final ObjectMapper json;
+    private final ConsultationLlmService llm;
     private final SecureRandom random = new SecureRandom();
 
     public ConsultationService(AccountService accounts, ConsultationRepository repository,
                                ConsultationPreprocessor preprocessor, TextMasker masker, QuestionRateLimiter limits,
-                               CheckProcessingService processing, ConsultationHistoryCleanup cleanup, ObjectMapper json) {
+                               CheckProcessingService processing, ConsultationHistoryCleanup cleanup, ObjectMapper json,
+                               ConsultationLlmService llm) {
         this.accounts = accounts;
         this.repository = repository;
         this.preprocessor = preprocessor;
@@ -46,6 +48,7 @@ public class ConsultationService {
         this.processing = processing;
         this.cleanup = cleanup;
         this.json = json;
+        this.llm = llm;
     }
 
     @Transactional
@@ -55,6 +58,11 @@ public class ConsultationService {
         PreprocessingResult result = preprocessor.preprocess(request.question());
         // Detect first so even a rate-limited emergency receives guidance in the 429 response.
         limits.acquire(account.userId(), result.emergency());
+        // Under the same account lock: reject overlapping questions before saving a new USER row.
+        // This preserves USER -> AI history order even if a client bypasses duplicate-submit protection.
+        if (result.canForward() && llm.configured() && llm.accountBusy(account.userId())) {
+            throw new QuestionRateLimiter.LimitExceeded(2, result.emergency());
+        }
         LocalDateTime now = now();
         Long savedSession = null;
         Long messageId = null;
@@ -83,9 +91,13 @@ public class ConsultationService {
             }
         }
         if (checkId == null) throw new ApiException(ApiError.INTERNAL);
+        reason = llm.begin(principal, checkId, savedSession, messageId, result);
+        boolean generating = "LLM_GENERATING".equals(reason);
         return ApiResponse.of(202, "접수", "session_id", savedSession, "message_id", messageId, "check_id", checkId,
-                "status", "FAILED", "final_grade", "UNCHECKED", "emergency", CheckProcessingService.emergency(result.emergency()),
-                "inspection", processing.inspection(reason));
+                "status", generating ? "RUNNING" : "FAILED", "final_grade", generating ? "PENDING" : "UNCHECKED",
+                "emergency", CheckProcessingService.emergency(result.emergency()),
+                "inspection", Set.of(CheckProcessingService.AI_NOT_CONNECTED, CheckProcessingService.MASKING_FAILED).contains(reason)
+                        ? processing.inspection(reason) : llm.inspection(reason));
     }
 
     @Transactional
@@ -100,7 +112,7 @@ public class ConsultationService {
         repository.requireOwner(sessionId, userId);
         Map<String, Object> row = repository.session(sessionId);
         return ApiResponse.ok("session_id", sessionId, "title", row.get("TITLE"), "pinned", "Y".equals(row.get("PINNED")),
-                "messages", repository.messages(sessionId, userId));
+                "messages", repository.messages(sessionId, userId, llm.previewAllowed()));
     }
 
     @Transactional
@@ -122,6 +134,10 @@ public class ConsultationService {
         long userId = accounts.lockCurrentAccount(principal).userId();
         if (sessionId != null) repository.requireOwner(sessionId, userId);
         else if (!confirmed) throw new ApiException(ApiError.INPUT);
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() { llm.clearPreviews(userId); }
+                });
         return cleanup.delete(userId, sessionId, now());
     }
 
@@ -129,6 +145,13 @@ public class ConsultationService {
     public Map<String, Object> check(AuthenticatedUser principal, String checkId) {
         long userId = accounts.lockCurrentAccount(principal).userId();
         Map<String, Object> row = repository.check(checkId, userId);
+        var generated = llm.result(row, userId);
+        if (generated != null) {
+            var response = ApiResponse.ok("check_id", checkId, "department", null, "truncated", false,
+                    "sentences", List.of(), "model_versions", Map.of(), "latency_ms", null);
+            response.putAll(generated);
+            return response;
+        }
         Map<String, Object> inspection = new java.util.LinkedHashMap<>();
         inspection.put("performed", null);
         inspection.put("reason", "RESULT_CONTRACT_PENDING");

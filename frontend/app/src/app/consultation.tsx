@@ -147,7 +147,7 @@ export default function ConsultationScreen() {
             </Pressable>
             {examples.map(example => <Pressable key={example} accessibilityRole="button" accessibilityLabel={`${example} 입력하기`}
               onPress={() => { setDraft(example); setInputError(null); input.current?.focus(); }} style={styles.example}><Text style={styles.exampleText}>{example}</Text></Pressable>)}
-            <Text style={styles.caption}>현재는 질문 전송과 응급 단어 안내를 이용할 수 있어요. AI 답변 생성·모델 검사는 아직 연결되지 않았습니다.</Text>
+            <Text style={styles.caption}>질문 전송 후 답변 생성과 검사 상태를 확인할 수 있어요. 검사되지 않은 답변은 안전을 보장하지 않습니다.</Text>
           </View> : <>
             <Text style={styles.historyNotice}>{!user?.save_history ? '상담 내용 저장 미동의 · 이후 질문은 저장하지 않습니다. 이전에 저장한 기록은 별도 삭제 전까지 유지됩니다.'
               : sessionId !== null ? '개인정보를 가린 질문만 상담 기록에 저장합니다.' : '서버 응답에 따라 상담 기록 저장 여부가 결정됩니다.'}</Text>

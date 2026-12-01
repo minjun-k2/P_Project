@@ -118,11 +118,12 @@ python3 -B /home/hyungjin/P_Project/backend/tests/auth_integration.py
 ## 개인정보 마스킹·응급 규칙 전처리
 
 호출 방법, 임시 규칙의 범위·한계와 가상 입력 예시는 [전처리 설명](docs/preprocessing.md)을 참고한다.
-전처리 내부 서비스는 아래 상담 기록 API에서 재사용한다. 외부 LLM·AI 워커에는 아직 연결하지 않는다.
+전처리 내부 서비스는 상담 API와 OpenAI 전송 경계에서 재사용한다. AI 검사 워커는 아직 미연결이다.
 
 ## 상담 기록 API
 
 JWT USER 인증이 필요한 상담·검사 조회 API 8개를 제공한다.
 [상담 API 설명](docs/consultations.md)에 요청·응답, 저장 동의, 미검사 상태와 삭제 정책을 정리했다.
-외부 LLM·AI 워커는 아직 연결하지 않았으며 실제 검사 결과나 답변을 생성하지 않는다.
+OpenAI 답변 생성 설정과 공개 정책은 [OpenAI 연동 문서](docs/openai.md)를 참고한다.
+실제 모델 검사는 아직 미연동이며 답변 생성 성공을 검사 완료로 처리하지 않는다.
 실제 컨테이너 검증은 `python3 -B backend/tests/consultation_integration.py`로 실행한다.
