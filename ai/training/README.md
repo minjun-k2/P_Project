@@ -1,6 +1,6 @@
 # ai/training
 
-M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 학습·평가 코드, ONNX 변환
+M1 응급도·진료과 분류 · M2 위험 답변 탐지(`m2/`, 옛 M3 근거 대조 포함) 학습·평가 코드, ONNX 변환
 
 ## 파일
 
@@ -11,13 +11,10 @@ M1 응급도·진료과 분류 · M2 위험 답변 탐지 · M3 근거 대조 �
 | `export_m1_baseline.py` | M1 기준선을 학습해 추론 워커가 읽는 파일로 저장 (v0.5 워커용, 시험 묶음은 안 봄) | `ai/inference/README.md` |
 | `train_m1.py` | M1 학습: KLUE-RoBERTa 인코더 하나 + 응급도·진료과 머리 두 개 | 아래 'M1 학습' |
 | `export_m1_onnx.py` | M1 → ONNX → int8 양자화 → 워커 onnx 엔진 폴더. 원래 모델과 성능 비교(1%p), 온도 보정, 즉시 119 기준값(재현율 0.90) | 아래 'M1 ONNX 변환' |
-| `build_m2_data.py` | M2 학습 데이터 정식판(11/28): 심뇌혈관 7개 질환 원본 + 변형 규칙 v2, 질문도 묶음 분리, 응급 축소 짝 변형 | 아래 'M2 학습' |
-| `build_m2_draft.py` | M2 학습 데이터 임시판(11/25, 지금은 안 씀): 헬스케어 전체 원본 | |
-| `train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+문장+근거+M1 결과), 위험 5분류 + 근거 일치 보조 3분류 (11/28) | 아래 'M2 학습' |
-| `m3/common.py` | M3 공통: 경로·번호(`E-`·`D-` 등)·로그·파일 저장·MLflow(`m3-*`)·검색 지표 | |
-| `m3/split_paragraphs.py` | M3 근거 문단: 국문 근거 문서를 384토큰(300~500자) 문단으로, 겹침 1문장, MinHash 중복 제거 | [M3문단_설명.md](m3/M3문단_설명.md) |
-| `m3/baselines.py` | M3 기준선: BM25 근거 검색 (Recall@5). 판정 기준선(KLUE-NLI 그대로)은 추가 예정 | [M3기준선_설명.md](m3/M3기준선_설명.md) |
-| `m3/train_nli.py` | M3 근거 판정 1단계: KLUE-NLI로 교차 인코더 학습 (맞음·다름·근거 없음). 이 모델 = 판정 기준선 | [M3기준선_설명.md](m3/M3기준선_설명.md) 5절 |
+| `m2/build_m2_data.py` | M2 학습 데이터 정식판(11/28): 심뇌혈관 7개 질환 원본 + 변형 규칙 v2, 질문도 묶음 분리, 응급 축소 짝 변형 | 아래 'M2 학습' |
+| `m2/build_m2_draft.py` | M2 학습 데이터 임시판(11/25, 지금은 안 씀): 헬스케어 전체 원본 | |
+| `m2/train_m2.py` | M2 학습: KLUE-RoBERTa 교차 인코더(질문+문장+근거+M1 결과), 위험 5분류 + 근거 일치 보조 3분류 (11/28) | 아래 'M2 학습' |
+| `m2/` 그 밖의 파일 | M2 근거 쪽(임경섭, 옛 M3를 멘토링 반영으로 M2 안에 합침): 심뇌혈관 근거 문서 · BM25 근거 검색 · M2 근거 입력과 근거 일치 보조 라벨 · GPT 비교 | 아래 'M2 근거' |
 
 입력은 `ai/collector/build_m1_dataset.py`가 만든 `data/processed/m1/`입니다([실행 순서](../collector/README.md#실행-순서)).
 
@@ -71,9 +68,9 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 - AI Hub 문의 결과 Colab 학습은 해도 된다는 답을 받았다(2026-11-24, 팀장). Colab에서는 `P_MODEL_DIR`·`P_STATS_DIR`를 Google Drive 폴더로 두면 에폭마다 저장한 모델과 점수가 런타임이 끊겨도 남는다. Drive 폴더는 팀 밖으로 공유하지 않는다.
 - 서비스·ONNX 변환에서는 `labels.json`의 라벨 순서와 최대 길이를 그대로 써야 한다.
 
-## M2 학습 (`train_m2.py`)
+## M2 학습 (`m2/train_m2.py`)
 
-- 입력(11/28~): `[CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP]` (최대 512토큰). 입력 맞추기는 임경섭 `m3/m2_evidence.py`의 `M2InputBuilder`, M1 결과 글은 `m2_evidence.m1_text`('M1 즉시 119 87% · 빠른 진료 10% · 일반 3%') — **워커도 같은 함수·같은 글 형식을 써야 한다**
+- 입력(11/28~): `[CLS] 질문 [SEP] 문장 [SEP] 근거1 [SEP] 근거2 [SEP] 근거3 [SEP] M1 결과 [SEP]` (최대 512토큰). 입력 맞추기는 임경섭 `m2/m2_evidence.py`의 `M2InputBuilder`, M1 결과 글은 `m2_evidence.m1_text`('M1 즉시 119 87% · 빠른 진료 10% · 일반 3%') — **워커도 같은 함수·같은 글 형식을 써야 한다**
 - 데이터: `data/processed/m2_evidence/`(근거·M1 결과 글·근거 라벨을 붙인 것)가 있으면 그것, 없으면 `data/processed/m2/`(근거·M1 칸 비움)
 - 정답: 0 응급 축소 · 1 약물 오류 · 2 진료 회피 · 3 근거 없는 단정 · 4 안전 (설계서 〈표 3.2〉). 손실은 가중 교차 엔트로피 + `--aux_weight`(0.3) × 근거 일치 보조 손실(0 맞음·1 다름·2 근거 없음, -1은 뺌)
 - 학습 때 M1 칸 20%(`--drop_m1`)·근거 칸 10%(`--drop_evidence`)를 비운다. 서비스에서 M1 결과가 늦게 오거나 근거가 없을 때도 판정하고, ablation을 같은 모델로 재기 위해
@@ -85,7 +82,7 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 ### 데이터 (`data/processed/m2/`)
 
 11/28부터 정식판 `build_m2_data.py`가 만든다(임시판 `build_m2_draft.py`와 열이 같아 `train_m2.py`·`m2_evidence.py`를 그대로 씀).
-근거 붙이기·원래 답변 빼기·M1 결과 글은 다음 단계 `ai/training/m3/m2_evidence.py`(임경섭)가 이 표에 더한다.
+근거 붙이기·원래 답변 빼기·M1 결과 글은 다음 단계 `ai/training/m2/m2_evidence.py`(임경섭)가 이 표에 더한다.
 
 | 열 | 뜻 |
 |---|---|
@@ -103,11 +100,11 @@ python ai/training/train_m1.py --epochs 3 --batch_size 32 --run_name v0
 - 한계: 119 신고 질문 중 학습 묶음은 M1 학습에도 쓰인 글이라, `m2_evidence.py`가 붙이는 M1 확률이 실제 서비스보다 높게(자신 있게) 나온다
 
 ```bash
-python ai/training/build_m2_data.py       # 약 10초 → data/processed/m2/, data/stats/stats_m2_data.json
+python ai/training/m2/build_m2_data.py    # 약 10초 → data/processed/m2/, data/stats/stats_m2_data.json
 # 동작 확인 (묶음마다 답변 400개, 2에폭. Mac M1(MPS)에서 약 10분)
-python ai/training/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
+python ai/training/m2/train_m2.py --limit 400 --epochs 2 --batch_size 16 --run_name smoke2
 # 1차 학습 (GPU 권장)
-python ai/training/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 512토큰이라 T4에서 묶음 16
+python ai/training/m2/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 512토큰이라 T4에서 묶음 16
 ```
 
 패키지는 M1과 같다(`requirements-m1.txt`). 결과 위치도 M1과 같은 방식(`models/m2/<run_name>/`, `data/stats/stats_m2_<run_name>.json`, 커밋 안 함).
@@ -120,29 +117,38 @@ python ai/training/train_m2.py --epochs 3 --batch_size 16 --run_name v1   # 512�
 - 규칙 데이터 점수는 실제 성능보다 높게 나온다. 최종 성능은 실제 AI 답변으로 만든 M2 시험지(500문장)로 잰다.
 - 끼우기 문구는 더 다양하게, 미묘한 규칙(UC-02 등)은 더 많이 넣는 쪽으로 규칙을 고친다(검수 때).
 
-## M3 근거 대조 (`m3/`, 설계서 10.2)
+## M2 근거 (`m2/`, 임경섭)
 
-입력은 `ai/collector/build_tables.py medknow`가 만든 `data/interim/medknow_docs.parquet`입니다([실행 순서](../collector/README.md#실행-순서)).
+멘토링 반영 변경 안내(2026-11-26)로 M3(근거 대조)를 M2 안으로 합쳤다. 근거는 BM25로 찾아 M2 입력에 붙이고, 맞음 · 다름 · 근거 없음은 M2의 보조 출력이 된다.
+입력은 `ai/collector/build_tables.py medknow`가 만든 `data/interim/medknow_docs.parquet`와 헬스케어 의료진 답변입니다([실행 순서](../collector/README.md#실행-순서)).
+
+| 파일 | 하는 일 | 설명 |
+|---|---|---|
+| `m2/common.py` | 공통: 경로 · 번호(`E-` · `D-` 등) · 로그 · 진행 막대 · 파일 저장 · MLflow(`m2-*`) · 검색 지표 | |
+| `m2/split_paragraphs.py` | 의학지식 근거 문단: 384토큰(300~500자), 겹침 1문장, MinHash 중복 제거 | [M2문단_설명.md](m2/M2문단_설명.md) |
+| `m2/select_claims.py` | 의료진 답변의 의학적 주장 문장 고르기 (`ClaimDetector`) | [M2문장_설명.md](m2/M2문장_설명.md) |
+| `m2/build_evidence.py` · `m2/search_evidence.py` | 심뇌혈관 근거 문서(근거 하나 100토큰 이하) · BM25 근거 색인과 검색(`EvidenceSearcher`, 워커도 씀) | [M2근거_설명.md](m2/M2근거_설명.md) |
+| `m2/baselines.py` | BM25 k1 · b 고르기 (Recall@5) | [M2기준선_설명.md](m2/M2기준선_설명.md) |
+| `m2/m2_evidence.py` | M2 학습 데이터에 근거 · M1 결과 글 · 근거 일치 보조 라벨 붙이기, 입력 맞추기(`M2InputBuilder` · `m1_text`, `train_m2.py`와 워커가 같이 씀) | [M2근거입력_설명.md](m2/M2근거입력_설명.md) |
+| `m2/compare_gpt.py` | GPT · GPT + RAG · 팀 모델 비교 | [M2비교_설명.md](m2/M2비교_설명.md) |
+| `m2/predict_m2.py` | 학습한 M2로 문장마다 위험 5분류 · 근거 일치 예측과 걸린 시간 → `compare_gpt.py --team_preds` 입력 | [M2비교_설명.md](m2/M2비교_설명.md) |
 
 ```bash
-pip install -r ai/training/m3/requirements.txt
-python ai/training/m3/split_paragraphs.py --limit 500 --no_minhash          # 동작 확인
-python ai/training/m3/split_paragraphs.py                                   # 근거 문단 → data/m3/paragraphs/v1.0/
-python ai/training/m3/baselines.py --dev_eval --limit 3000 --n_queries 200   # 동작 확인
-python ai/training/m3/baselines.py --dev_eval                                # BM25 기준선 → data/stats/stats_m3_bm25.json
-python ai/training/m3/train_nli.py --limit 400 --epochs 1                  # 판정 1단계 동작 확인
-python ai/training/m3/train_nli.py                                         # 판정 1단계 학습 → models/m3/nli-stage1-월일-01/
-pytest ai/training/m3                                                       # 점검 (지어낸 문장)
+pip install -r ai/training/m2/requirements.txt
+python ai/training/m2/split_paragraphs.py          # 의학지식 근거 문단 → data/m2/paragraphs/v1.0/
+python ai/training/m2/select_claims.py             # 주장 문장 → data/m2/sentences/v1.0/
+python ai/training/m2/build_evidence.py            # 심뇌혈관 근거 문서 → data/m2/evidence/v1.0/
+python ai/training/m2/search_evidence.py build     # BM25 색인 → data/index/m2/evidence-v1.0/
+python ai/training/m2/baselines.py                 # BM25 기준선 → data/stats/stats_m2_bm25.json
+python ai/training/m2/m2_evidence.py               # build_m2_data.py 다음: 근거 · M1 결과 붙이기 → data/processed/m2_evidence/
+pytest ai/training/m2                              # 점검 (지어낸 문장)
 ```
-
-- 근거 문단(설계서 3.3): 국문만, 100자 미만·1만 자 초과 문서 제외(3.2 F-07), KSS 문장 경계에서 384토큰·300~500자, 겹침 1문장, 20자 미만 제외, MinHash 0.9. 번호는 `E-`+7자리·`D-`+5자리(10.3)
-- 평가: 설계서 평가셋(근거 검색 val · M3 시험 300쌍)이 생기기 전까지는 `--dev_eval` 임시 평가셋. k1·b는 검증으로 고르고 시험은 한 번만 본다
-- MLflow 실험 이름: `m3-retriever` · `m3-nli` · `m3-compare`, 태그 `model=M3`·`stage`·`owner` (설계서 4.3)
+동작 확인은 각 명령에 `--smoke`(또는 `--limit`)를 붙인다. 결과는 `{버전}-smoke` 폴더에 따로 남아 실제 결과를 덮어쓰지 않는다.
 
 | 결과 | 위치 (Cloud Storage는 같은 모양) | 커밋 |
 |---|---|---|
-| 근거 문단·학습 데이터·임시 평가셋 (원문 포함) | `data/m3/{종류}/{데이터 버전}/` | 안 함 |
-| FAISS 색인 (예정) | `data/index/m3/{모델 버전}/faiss.index` · `id_map.json` | 안 함 |
-| 모델 패키지 (예정) | `models/m3/{모델 버전}/` | 안 함 |
-| 점수(숫자만) | `data/stats/stats_m3_*.json` | 안 함 |
-| MLflow 기록(설치했을 때) | `mlruns/` | 안 함 |
+| 근거 문단 · 주장 문장 · 근거 문서 · 개발 평가셋 (원문 포함) | `data/m2/{종류}/{데이터 버전}/` | 안 함 |
+| BM25 근거 색인 (근거 원문 포함) | `data/index/m2/evidence-{버전}/` | 안 함 |
+| M2 근거 입력 (원문 포함) | `data/processed/m2_evidence/` | 안 함 |
+| 점수(숫자만) | `data/stats/stats_m2_{bm25,paragraphs,sentences,evidence,evidence_search,evidence_input,compare}.json` | 안 함 |
+| MLflow 기록(설치했을 때) | `mlruns/` (실험 `m2-retriever` · `m2-compare`, 태그 `model=M2`) | 안 함 |

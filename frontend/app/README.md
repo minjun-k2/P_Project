@@ -1,0 +1,202 @@
+# GuardRail 사용자 모바일 앱
+
+React Native + Expo SDK 58 + TypeScript + Expo Router 초기 프로젝트다.
+공식 create-expo-app 5.0.0(create-expo 5.1.10)의 expo-template-default 58.0.36을 사용했다.
+React 19.3.0 / React Native 0.88.1은 템플릿의 호환 조합을 유지한다.
+추가 모듈은 Expo CLI의 호환 버전 선택으로 설치한다.
+
+Figma U01 시작, U02 로그인, U03 회원가입을 React Native 컴포넌트로 구현했다.
+U04는 질문 전송·다중 대화·검사 조회·응급 안내를 제공하는 상담 화면이다. 앱 아이콘은 템플릿 기본 자산이다.
+회원·인증 및 기존 상담 REST API를 연결했다. 실제 AI 답변 생성·모델 검사는 백엔드 미연동 상태다.
+네이티브 Android/iOS 디렉터리와 별도 Git 저장소를 생성하지 않는다.
+
+## 설치 및 실행
+
+```bash
+export NVM_DIR="$HOME/.nvm"
+. "$NVM_DIR/nvm.sh"
+cd /home/hyungjin/P_Project/frontend/app
+nvm use
+npm ci
+
+# 이 4 GB VM에서는 Metro 하나와 작업자 1개로 개발한다.
+NODE_OPTIONS=--max-old-space-size=768 npm start
+```
+
+시작 명령은 Expo Go, localhost 주소, TCP 8081 포트, 작업자 1개를 사용한다.
+Ubuntu에서는 iOS Simulator나 Android 에뮬레이터를 실행하지 않는다.
+
+## 검사
+
+```bash
+npm run typecheck
+npm run test:auth
+npm run test:consultation
+npm run check:packages
+npx --yes expo-doctor
+NODE_OPTIONS=--max-old-space-size=768 npm run export:mobile
+```
+
+번들 검증은 Android·iOS JavaScript/Hermes 산출물 생성이다. APK/IPA 빌드나 실기기 실행을 뜻하지 않는다.
+node_modules/, .expo/, dist/, .env.local, 생성 타입 파일은 Git에서 제외하고 package-lock.json은 유지한다.
+
+## iPhone과 개발망 연결
+
+기존 SSH 중계 및 Expo Go 연결을 그대로 사용한다. 이번 변경의 화면·키보드·기기 보안 저장소 동작은
+iPhone에서 직접 확인해야 한다. 실행 중인 Metro를 이 작업에서 종료하거나 재시작하지 않는다.
+
+Expo 로그인은 사용자가 직접 수행한다. iPhone Expo Go와 같은 계정을 사용한다.
+
+```bash
+npx expo login
+```
+
+Windows와 iPhone이 같은 사설망에 있을 때, Windows에서 SSH 중계를 구성할 수 있다.
+아래 IP와 사용 가능한 Windows 포트를 먼저 확인한다. 외부 공개 터널은 사용하지 않는다.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L <WINDOWS_LAN_IP>:48081:127.0.0.1:8081 hyungjin@192.168.65.131
+```
+
+Ubuntu 앱 디렉터리에서 Windows 중계 주소를 광고한다.
+
+```bash
+EXPO_PACKAGER_PROXY_URL=http://<WINDOWS_LAN_IP>:48081 NODE_OPTIONS=--max-old-space-size=768 npm start
+```
+
+Windows 방화벽은 필요한 포트와 iPhone 주소로 제한한다. QR에 광고되는 주소는 Windows 중계 주소여야 한다.
+백엔드 API 주소는 Metro 주소와 별개다. Windows 48080 → SSH → Ubuntu 127.0.0.1:38080 중계를 사용한다.
+MariaDB 33308은 모바일 앱 중계 대상이 아니다.
+
+`.env.local`의 `EXPO_PUBLIC_API_BASE_URL`에 개발용 백엔드 중계 주소만 설정한다. 이 파일은 Git에서 제외된다.
+Expo Go에서 전체 Reload하여 변경을 확인한다. Expo 공식 문서에 따르면 환경변수 변경에도 CLI 재시작은 필요하지 않다.
+연결 중계가 끊겼다면 기존 SSH 세션 상태를 먼저 확인한다.
+
+## 폴더 역할
+
+- src/app/: Router 경로와 레이아웃.
+- src/components/: Safe Area, 키보드·스크롤, 버튼·입력창·체크박스·헤더.
+- src/theme/: Figma 기반 공통 색상·글꼴 크기·간격·곡률.
+- src/api/: fetch 클라이언트, 실제 snake_case API 타입·호출.
+- src/auth/: Context, 세션·동시 갱신 관리, SecureStore 어댑터, 입력 검증.
+- src/content/: 설계서 기반 필수·선택 동의 요약.
+- tests/: 가상 전송 단위 검증과 명시적으로 실행하는 실제 백엔드 검증.
+
+Access Token은 메모리에만 보관한다. 로그인 상태 유지를 선택한 경우에만 Refresh Token을
+SecureStore에 보관하고, 복구·갱신 때 교체한다. 선택하지 않으면 두 토큰 모두 메모리에만 둔다.
+비밀번호·사용자 프로필·Access Token은 영구 저장하지 않는다. 로그아웃 때 메모리와 저장소를 비운다.
+앱 전용 .env.local에는 공개 API 주소만 두고, 저장소 루트 .env를 복사하지 않는다.
+EXPO_PUBLIC_ 변수는 앱 번들에 공개되므로 DB 비밀번호·JWT 서명 키·OpenAI 키·내부 워커 키를 넣지 않는다.
+
+## 인증 화면·검증 범위
+
+- [Figma 원본](https://www.figma.com/design/INh8GJ10SAzKgE4QNLDxBg/?node-id=0-1): U01 `19:22`, U02 `19:23`, U03 `19:24`.
+- 원본은 각 화면이 이미지 레이어 한 개다. 이미지를 앱에 삽입하지 않고 시스템 글꼴과 가변 레이아웃으로 재현했다.
+  정확한 폰트·간격을 개별 레이어에서 추출할 수 없어 토큰 값은 스크린샷 기준 근사치다.
+- U01 등급 카드를 응급 확인·위험 표현·의료 근거 소개로 변경했다. AI 미연동과 진단·처방 한계를 표시한다.
+- U03 동의 보기에는 설계서 122~127p 및 현재 백엔드 정책의 요약만 제공한다. 정식 법률 문서는 아직 미확정이다.
+- 사용 API: `GET /api/users/login-id-availability`, `POST /api/users`, `POST/PUT/DELETE /api/auth/tokens`, `GET /api/users/me`.
+- 인증 요청의 `401/607`에만 갱신·재전송을 최대 1회 한다. 동시 갱신은 하나의 Promise를 공유한다.
+  가입·로그인 실패는 자동 재시도하지 않는다. 구현되지 않은 화면은 노출하지 않는다.
+- `npm run test:auth`는 Node 24의 TypeScript 변환 기능으로 동작하며 실기기 SecureStore 검증을 대신하지 않는다.
+
+실제 API 검증을 다시 할 때만 아래 명령을 실행한다. 실행 중인 `guardrail-db`의 Docker 접근 권한이 필요하다.
+무작위 가상 계정 한 개로 검증하고, `finally`에서 이번 계정의 ID·아이디로 한정하여 정리한다.
+DB 환경변수는 컨테이너 내부에서만 사용하고 앱이나 출력에 복사하지 않는다.
+
+```bash
+node --experimental-transform-types tests/auth-backend.mjs
+```
+
+실기기에서 확인할 항목:
+
+1. 시작 → 로그인·가입 이동, 작은 화면·키보드·스크롤·OS Safe Area.
+2. 중복 확인 뒤 아이디 변경 시 재확인, 필수 4개 동의와 선택 저장 동의의 독립 동작.
+3. 실제 가입·실패 안내·로그인·닉네임·로그아웃.
+4. 상태 유지 미선택 후 앱 프로세스 종료·재실행 시 로그인 해제.
+5. 상태 유지 선택 후 프로세스 종료·재실행 시 인증 복구, 로그아웃 후 복구되지 않는지 확인.
+
+공용 Wi-Fi의 개발용 HTTP에는 가상 정보만 입력한다. 상담 UI와 실제 요청을 제공하지만 현재 서버는 AI 답변·모델 확률·근거를 반환하지 않는다.
+
+## 건강 상담 UI와 공개 API (2026-12-01)
+
+- Figma 페이지 `107:2`: U04 `107:34`, U05 `107:68`, U06 `107:102`, U07 `107:163`, U08 `107:216`,
+  U09 `107:269`, U10 `107:327`, U10B `109:227`, U11 `107:389`, U11B `107:423`를 직접 조회했다.
+- U06~U08은 같은 채팅 말풍선·문장 분석 컴포넌트를 쓴다. 근거 및 응급 확률 상세는 모달로 제공한다.
+  미지원 붙여넣기·신고 접수·진료과 추천 버튼은 추가하지 않았다. 기록·설정은 아래 항목을 참고한다.
+- `POST /api/consultations`와 `POST /api/consultations/{sessionId}/messages`에는 `{question}`만 보낸다.
+  `GET /api/checks/{checkId}`로 실제 검사 상태를 확인한다. 기존 Context 및 `SessionManager.request`의 JWT 갱신을 재사용한다.
+- 현재 서버는 POST 202에도 `FAILED / UNCHECKED / AI_NOT_CONNECTED`로 끝난다. 접수를 실제 AI 작업 대기로 표시하지 않는다.
+  최초 GET 한 번으로 결과를 확인하고, QUEUED/RUNNING인 경우에만 1.5초 간격·자동 조회당 최대 40회 조회한다.
+  화면 이탈·백그라운드 전환 시 HTTP 요청과 타이머를 중단하고 복귀 시 기존 검사 ID를 GET으로만 조회한다.
+- 네트워크가 끊긴 POST는 접수 여부가 불확실하므로 자동 재전송하지 않는다. GET 실패 시에만 같은 검사 ID의 수동 조회를 제공한다.
+  서버의 검사 재시도 POST API는 현재 미지원이므로 호출하지 않는다.
+- 저장 미동의/마스킹 실패로 세션 ID가 null이면 다음 질문도 새 상담 POST를 쓴다. 앱 화면의 여러 질문은 메모리에만 보관한다.
+  서버에 이전 대화 맥락을 새로 전송하지 않으며, 현재 API만으로 미동의 사용자의 서버 측 다중 대화 맥락을 보장하지 않는다.
+  새 상담은 로컬 화면만 비우며 저장된 서버 기록을 삭제하지 않는다. 앱 종료·로그아웃·화면 해제 시 로컬 대화를 보관하지 않는다.
+- 응급 안내는 답변보다 앞에 고정한다. 마스킹/검사 실패, 후속 GENERAL/null 응답, 429/616 오류에도 이전 안내를 하향하지 않는다.
+  공통 클라이언트는 오류의 검증된 emergency와 Retry-After만 추가 보존한다. 본문·원문·토큰을 로그나 영구 저장소에 기록하지 않는다.
+- **공개 REST와 내부 워커 JSON은 별개다.** 현재 `answer=null`, `sentences=[]`이며 M1 확률·scope·M2 상세·표시 허용 근거 원문이 없다.
+  `src/api/consultations.ts`는 현재 공개 계약만 검증한다. `toCheckView`는 미제공 분석을 null/빈 배열로 둔다.
+  내부 워커 초안 필드를 공개 API 필드로 간주하거나 final_grade·M2_SCORE·BM25 점수를 확률로 사용하지 않는다.
+- M1 막대·문장 강조·범위 밖·근거 상세 렌더러는 데이터가 있을 때의 표시 구조를 준비했다.
+  **현재 서버로 이 모델 화면들의 실제 결과를 확인할 수 없다.** 상세에는 미제공 안내가 나온다.
+  공개 응답 확정 뒤 `toCheckView` 어댑터에만 실제 scope/확률/문장 매핑을 추가한다.
+  `SentenceAnalysis.start/end`는 답변의 Unicode 코드 포인트 구간이며 일치하지 않으면 강조하지 않는다.
+  문장 위험 가능성은 SAFE를 제외한 네 유형 확률의 합이다. 임계값은 앱에서 정하지 않는다.
+- 의료 근거 텍스트는 서버가 표시 허용한 원문만 `EvidenceItem.textVisible=true`와 함께 넘겨야 한다.
+  BM25 검색 점수나 근거 일치 판정으로 진단·종합 등급을 만들지 않는다.
+- `npm run test:consultation`은 가상의 전송·표시 데이터로 계약·동시 전송·폴링·취소·응급 유지·위험 확률 계산을 검증한다.
+  테스트 데이터는 앱 코드에 연결되지 않는다. iPhone의 키보드·전화 앱·실제 네트워크 검증은 별도로 수행한다.
+
+## 상담 기록과 사용자 설정 (2026-12-01)
+
+- Figma U15 `108:381`, U16 `108:418`, U17 `108:465`, U18 `108:500`, U19 `19:40`, U20 `108:525`를 직접 조회했다.
+  채팅 메뉴의 기록 패널과 기록 메뉴 시트, 설정, 비밀번호 변경, 탈퇴 확인을 네이티브 컴포넌트로 구성한다.
+- `GET /api/consultations?page=0&size=20`부터 20개씩 조회한다. 고정 우선·최근 수정순이며 서버의 `last_grade`는 표시하지 않는다.
+  서버는 검색·전체 개수를 지원하지 않는다. 검색은 **불러온 기록의 제목**에만 적용하며, 더 불러오기로 범위를 넓힌다.
+- `GET /api/consultations/{id}`의 마스킹된 USER/AI/SYSTEM 메시지를 메모리에서 복원한다.
+  기존 검사 ID는 `GET /api/checks/{id}`로 확인하며 실제 저장된 답변이 있으면 보존한다. 응급 안내를 하향하지 않는다.
+  현재 서버에는 AI 답변이 없으므로 답변·확률·의료 근거를 만들지 않는다. 후속 질문은 기존 세션의 메시지 POST를 사용한다.
+- `PUT /api/consultations/{id}`의 `{title}` / `{pinned}`로 제목(1~40자), 고정/해제를 변경한다.
+  제목 변경 후 목록을 재조회해 서버가 가린 제목만 사용한다. `DELETE /api/consultations/{id}` 및
+  `DELETE /api/consultations?confirm=true`는 확인 창을 거친다. 삭제 성공 시 열려 있는 해당 대화도 지우고 늦은 응답을 무시한다.
+- `GET /api/users/me`, `PUT /api/users/me`의 `{nickname}` / `{save_history}`를 연결한다.
+  저장 설정 해제는 기존 기록 삭제와 별개다. 저장 미동의여도 과거 동의 시 저장한 기록은 조회할 수 있다.
+  새 질문의 실제 저장 여부와 개인정보 가림은 기존 서버 정책을 따른다. 질문/기록은 SecureStore 등 기기 영구 저장소에 저장하지 않는다.
+- `PUT /api/users/me/password`의 `{current_password,new_password}` 및 `DELETE /api/users/me`의 `{password}`를 연결한다.
+  일반 회원 비밀번호는 8~20자·문자 종류 2개 이상이며, 관리자 등 계정별 정확한 규칙은 서버가 적용한다.
+  성공 시 서버가 토큰을 폐기하므로 추가 갱신·로그아웃 요청 없이 메모리와 SecureStore를 지운다.
+  전송 후 네트워크 오류로 처리 여부가 불확실해도 로컬 로그인을 해제하며 자동 재요청하지 않는다.
+  현재 비밀번호 오류(608)·지원하지 않는 역할의 탈퇴(609)에는 인증 상태를 유지하고 실제 오류를 표시한다.
+- 신고 조회 API는 아직 없다. U18은 조회 미지원 안내만 표시하며 신고 건수·상태·예시 신고를 생성하지 않는다.
+  약관/개인정보 안내는 기존 설계서 기반 시연용 요약으로, 공식 법률 문서가 아님을 명시한다.
+- `npm run test:management`는 가상 전송으로 기록 계약·페이지·검색·마스킹된 제목 반영·삭제 취소 경쟁·이전 대화 복원·
+  프로필 갱신 경쟁·비밀번호 변경/탈퇴 후 토큰 정리 및 실패 처리를 검증한다. 실제 서버 CRUD나 실기기 UI 검증을 대신하지 않는다.
+
+실기기 추가 확인:
+
+1. 좌측 메뉴 → 목록/더 불러오기/제목 검색 → 이전 상담 열기 → 후속 질문 전송.
+2. 제목 변경(개인정보 입력 금지), 고정/해제, 개별 삭제와 전체 삭제의 취소/확인.
+3. 닉네임 변경 및 상담 저장 토글 변경 후 서버 설정 유지. 저장 해제 후 새 질문이 저장되지 않고 기존 기록은 남는지 확인.
+4. 비밀번호 오류/변경 후 재로그인, 로그아웃 후 자동 복구되지 않는지 확인. 탈퇴는 전용 가상 계정으로만 확인.
+5. iOS/Android Safe Area·키보드·기록 메뉴 시트·탈퇴 시트·뒤로 가기 및 백그라운드 복귀.
+6. 네트워크 끊김·토큰 만료 시 오류 안내, 기존 응급 안내 유지, 미지원 신고/AI 결과가 실제 결과로 표시되지 않는지 확인.
+
+## 초기 검증 기록 (2026-11-29)
+
+- TypeScript 검사 및 Expo 패키지 호환성 검사 통과.
+- Expo Doctor 20/20 통과.
+- Android·iOS Hermes 번들 생성 통과 (약 2.4 MB / 2.5 MB).
+- 기본 npm start로 Metro의 127.0.0.1:8081 바인딩 확인.
+- /status 및 Android·iOS 매니페스트 HTTP 200, 앱 이름 GuardRail·SDK 58.0.0 확인.
+- 검증 후 Metro 종료. 사용자 Expo 로그인·SSH 중계·실제 iPhone 실행은 수행하지 않음.
+- SDK 58 CLI에서는 --offline과 --localhost를 함께 지정할 수 없으므로 npm start에 --offline을 덧붙이지 않는다.
+
+## 공식 문서
+
+- https://docs.expo.dev/more/create-expo/
+- https://docs.expo.dev/versions/latest/
+- https://expo.dev/go
+- https://docs.expo.dev/versions/latest/sdk/securestore/
+- https://docs.expo.dev/more/expo-cli/#server-url

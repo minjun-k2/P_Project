@@ -1,0 +1,35 @@
+{
+  "name": "guardrail-app",
+  "version": "1.0.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "expo start --go --localhost --port 8081 --max-workers 1",
+    "typecheck": "tsc --noEmit",
+    "test:auth": "node --experimental-transform-types --test tests/auth.test.mjs",
+    "test:consultation": "node --experimental-transform-types --test tests/consultation.test.mjs",
+    "test:management": "node --experimental-transform-types --test tests/management.test.mjs",
+    "check:packages": "expo install --check",
+    "export:mobile": "expo export --platform android --platform ios --max-workers 1 --output-dir dist"
+  },
+  "dependencies": {
+    "expo": "~58.1.0",
+    "expo-constants": "~58.0.16",
+    "expo-linking": "~58.0.17",
+    "expo-router": "~58.0.33",
+    "expo-secure-store": "~58.0.3",
+    "expo-splash-screen": "~58.0.15",
+    "expo-status-bar": "~58.0.5",
+    "expo-system-ui": "~58.0.7",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-screens": "~4.30.1",
+    "react-native-web": "~0.21.4"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  }
+}

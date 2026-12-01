@@ -14,6 +14,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 @Service
 public class AccountService {
@@ -186,6 +187,15 @@ public class AccountService {
         user.lockedUntil = null;
         user.loginFailCount = 0;
         user.updatedAt = now();
+    }
+
+    public record CurrentAccount(long userId, boolean saveHistory) {}
+
+    // Consultation transactions share the account lock with consent changes, logout and withdrawal.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public CurrentAccount lockCurrentAccount(AuthenticatedUser principal) {
+        UserAccount user = current(principal);
+        return new CurrentAccount(user.id, "Y".equals(user.privacyAgreed));
     }
 
     private UserAccount current(AuthenticatedUser principal) {

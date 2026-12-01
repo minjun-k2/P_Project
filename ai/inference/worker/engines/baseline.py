@@ -3,7 +3,7 @@
 - TRIAGE: M1 기준선(TF-IDF + 로지스틱 회귀, ai/training/export_m1_baseline.py가 만든 폴더). 확률은 보정 전.
   즉시 119 기준값은 meta.json의 thresholds.IMMEDIATE_119(검증셋 재현율 0.90 값), 없으면 0.5로 두고 경고
 - ANSWER: Kiwi 문장 나누기 + M2 금지어 목록(있으면, 맞으면 그 유형 0.9)
-  + BM25 근거(WORKER_INDEX_DIR가 있으면, 임경섭 ai/training/m3 색인. 근거 없음이면 NOT_FOUND, 판정은 v0.8)
+  + BM25 근거(WORKER_INDEX_DIR가 있으면, 임경섭 ai/training/m2 색인. 근거 없음이면 NOT_FOUND, 판정은 v0.8)
   (진료과 모델은 읽기만 하고 결과에 내보내지 않는다. 진료과 안내는 확장 1)
 
 모델 폴더는 meta.json의 파일 해시와 scikit-learn 버전을 확인한 뒤 읽는다.
