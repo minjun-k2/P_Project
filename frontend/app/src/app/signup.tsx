@@ -106,10 +106,10 @@ export default function SignupScreen() {
       placeholder="8~20자, 영문·숫자·기호 2종 이상" maxLength={20} editable={!pending} error={errors.password}
       autoComplete="new-password" textContentType="newPassword" />
     <PasswordField label="비밀번호 확인" value={confirmation} onChangeText={value => { setConfirmation(value); clearField('confirmation'); }}
-      placeholder="비밀번호를 한 번 더 입력하세요" maxLength={20} editable={!pending} error={errors.confirmation}
+      placeholder="비밀번호를 한 번 더 입력해 주세요" maxLength={20} editable={!pending} error={errors.confirmation}
       autoComplete="new-password" textContentType="newPassword" />
     <Field label="닉네임" value={nickname} onChangeText={value => { setNickname(value); clearField('nickname'); }}
-      placeholder="앱에서 부를 이름 (선택, 2~12자)" editable={!pending} error={errors.nickname}
+      placeholder="앱에서 부를 이름" editable={!pending} error={errors.nickname}
       autoComplete="off" textContentType="nickname" />
     <View style={styles.agreementBox}>
       <Checkbox label="필수 항목 모두 동의" checked={allRequired} disabled={pending} strong onChange={() => {
@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
   checkId: { minWidth: 80, minHeight: 44, paddingHorizontal: space.md, justifyContent: 'center', alignItems: 'center' },
   checkIdText: { fontSize: fontSize.label, fontWeight: '600', color: colors.primary },
   available: { color: colors.success },
-  agreementBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.card, paddingHorizontal: 14, paddingVertical: space.sm },
+  agreementBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.input, padding: space.md },
   divider: { height: 1, backgroundColor: colors.border, marginVertical: space.xs },
   notice: { fontSize: fontSize.caption, lineHeight: 18, color: colors.secondary, marginTop: space.sm },
   actions: { marginTop: space.lg, marginBottom: space.lg },
