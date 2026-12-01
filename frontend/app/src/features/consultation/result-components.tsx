@@ -43,7 +43,7 @@ function stateLabel(turn: ChatTurn) {
   if (turn.phase === 'request-error') return '전송 확인 필요';
   if (turn.phase === 'paused') return '결과 조회 일시 정지';
   if (turn.phase === 'poll-error') return '결과 조회 중단';
-  if (!turn.result) return '검사 상태 확인 중';
+  if (!turn.result) return turn.checkId ? '검사 결과 미조회' : '검사 결과 없음';
   const labels = { processing: '검사 중', complete: '검사 완료', unavailable: '검사 불가', 'out-of-scope': '검사 범위 밖', unknown: '결과 확인 필요' };
   return labels[resultState(turn.result)];
 }
@@ -53,19 +53,20 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
   conversationEmergency: EmergencyInfo | null;
 }) {
   const result = turn.result;
+  const answer = result?.answer ?? turn.storedAnswer ?? null;
   const state = result ? resultState(result) : null;
   const analyses = result?.scope === 'IN' && result.performed === true ? result.sentences : [];
   const label = stateLabel(turn);
   return <View style={styles.turn}>
-    <View style={styles.userRow}><View style={styles.userBubble}><Text selectable style={styles.userText}>{turn.question}</Text></View></View>
+    {turn.question ? <View style={styles.userRow}><View style={styles.userBubble}><Text selectable style={styles.userText}>{turn.question}</Text></View></View> : null}
     <View style={styles.speaker}><View style={styles.aiIcon}><Text style={styles.aiText}>AI</Text></View>
-      <Text style={styles.speakerText}>{result?.answer ? 'GuardRail AI' : 'GuardRail'}</Text><Text style={styles.caption}>{label}</Text>
+      <Text style={styles.speakerText}>{answer ? 'GuardRail AI' : 'GuardRail'}</Text><Text style={styles.caption}>{label}</Text>
     </View>
     <EmergencyBanner emergency={result?.emergency ?? conversationEmergency} />
     <View style={styles.assistantBubble}>
-      {result?.answer ? <>
+      {answer ? <>
         {state !== 'complete' && state !== 'out-of-scope' ? <Text style={styles.warningText}>검사가 확인되지 않은 AI 답변입니다. 안전하다는 뜻이 아닙니다.</Text> : null}
-        <Text selectable style={styles.body}>{answerSegments(result.answer, analyses).map((segment, index) =>
+        <Text selectable style={styles.body}>{answerSegments(answer, analyses).map((segment, index) =>
           <Text key={index} style={segment.flagged ? styles.highlight : undefined}>{segment.text}</Text>)}</Text>
       </> : <>
         <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? '질문을 보내고 있어요' : state === 'processing' ? '검사 중이에요' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
@@ -73,6 +74,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
           : state === 'processing' ? '검사 결과를 확인하고 있어요. 검사가 끝나기 전에는 안전하다고 표시하지 않아요.'
           : result?.message || '답변이나 검사 결과를 확인할 수 없습니다.'}</Text>
       </>}
+      {turn.systemMessages?.map((message, index) => <Text key={index} selectable style={styles.caption}>시스템 안내: {message}</Text>)}
       {turn.phase === 'sending' || state === 'processing' && turn.phase === 'checking' ? <ActivityIndicator color={colors.primary} /> : null}
       {result?.truncated ? <Text style={styles.warningText}>답변의 일부만 검사되었습니다. 전체 답변에 대한 결과가 아닙니다.</Text> : null}
       {state === 'out-of-scope' ? <View style={styles.scopeNotice}>
@@ -95,10 +97,10 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
         <Pressable accessibilityRole="button" onPress={() => onDetail({ kind: 'emergency', view: result })} style={styles.linkTouch}><Text style={styles.link}>응급 확률 상세 보기</Text></Pressable>
       </View> : null}
       {turn.error ? <Text accessibilityRole="alert" style={styles.warningText}>{turn.error}</Text> : null}
-      {turn.phase === 'paused' ? <Text style={styles.caption}>화면으로 돌아오면 검사 상태 조회를 다시 시작합니다.</Text> : null}
-      {!result?.answer && turn.phase !== 'sending' && state !== 'processing' ? <Text style={styles.warningText}>검사되지 않은 결과를 안전하다고 판단할 수 없어요.</Text> : null}
+      {turn.phase === 'paused' ? <Text style={styles.caption}>결과 조회가 일시 중단되었어요. 검사 상태를 다시 조회할 수 있습니다.</Text> : null}
+      {!answer && turn.phase !== 'sending' && state !== 'processing' ? <Text style={styles.warningText}>검사되지 않은 결과를 안전하다고 판단할 수 없어요.</Text> : null}
     </View>
-    {turn.phase === 'poll-error' && turn.checkId ? <Pressable accessibilityRole="button" disabled={busy}
+    {turn.checkId && (turn.phase === 'poll-error' || turn.phase === 'paused' || turn.phase === 'settled' && (!result || state === 'processing')) ? <Pressable accessibilityRole="button" disabled={busy}
       onPress={onRefresh} style={styles.retry}><Text style={styles.link}>검사 상태 다시 조회</Text></Pressable> : null}
     {result ? <View style={styles.actions}>
       <Pressable accessibilityRole="button" onPress={() => onDetail({ kind: 'emergency', view: result })} style={styles.detailButton}><Text style={styles.link}>{result.m1 ? '응급 확률 상세' : '응급 확률 미제공 · 안내'}</Text></Pressable>

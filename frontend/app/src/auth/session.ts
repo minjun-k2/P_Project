@@ -2,6 +2,8 @@ import { ApiError } from '../api/client.ts';
 import type { RequestOptions } from '../api/client.ts';
 import { AuthApi } from '../api/auth.ts';
 import type { ApiResponse, LoginRequest, ProfileResponse, TokenResponse } from '../api/types.ts';
+import { AccountApi } from '../api/account.ts';
+import type { ProfileUpdate } from '../api/account.ts';
 
 export interface TokenStore {
   get(): Promise<string | null>;
@@ -26,6 +28,7 @@ export class SessionManager {
   private refreshToken: string | null = null;
   private remember = false;
   private generation = 0;
+  private profileRevision = 0;
   private closing = false;
   private refreshFlight: Promise<void> | null = null;
   private restoreFlight: Promise<void> | null = null;
@@ -181,6 +184,29 @@ export class SessionManager {
       }
     }
   }
+
+  async refreshProfile(signal?: AbortSignal) {
+    const generation = this.generation;
+    const revision = this.profileRevision;
+    const user = await new AccountApi(this).profile(signal);
+    if (generation === this.generation && revision === this.profileRevision && this.snapshot.status === 'authenticated') {
+      this.publish({ ...this.snapshot, user });
+    }
+    return user;
+  }
+
+  async updateProfile(patch: ProfileUpdate) {
+    const generation = this.generation;
+    const response = await new AccountApi(this).update(patch);
+    if (generation === this.generation && this.snapshot.status === 'authenticated' && this.snapshot.user) {
+      ++this.profileRevision;
+      this.publish({ ...this.snapshot, user: { ...this.snapshot.user, ...patch } });
+    }
+    return response;
+  }
+
+  // Password changes and withdrawal already revoke the server session. Do not attempt refresh/logout afterward.
+  clearLocalSession() { return this.clear(); }
 
   async logout() {
     if (this.closing) return;

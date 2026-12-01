@@ -1,25 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import {
-  Alert, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable,
+  ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable,
   ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { router } from 'expo-router';
 
 import { ApiError, errorMessage } from '@/api/client';
 import { useAuth } from '@/auth/auth-context';
-import { Button, Header } from '@/components/ui';
+import { Header } from '@/components/ui';
+import type { SavedSession } from '@/api/history';
 import { questionError } from '@/features/consultation/conversation';
 import { call119, ChatTurnView, EmergencyBanner, EmergencyDetail, EvidenceDetail } from '@/features/consultation/result-components';
 import type { DetailSelection } from '@/features/consultation/result-components';
 import { useConversation } from '@/features/consultation/use-conversation';
-import { colors, fontSize, radius, space } from '@/theme/tokens';
+import { onHistoryDeleted } from '@/features/history/events';
+import { HistoryPanel } from '@/features/history/history-panel';
+import { colors, fontSize, space } from '@/theme/tokens';
 
 const examples = ['뇌졸중의 주요 증상이 궁금해요.', '심근경색과 협심증은 어떻게 다른가요?'];
 
 export default function ConsultationScreen() {
   const { session, user } = useAuth();
-  const { conversation, turns, sessionId, emergency, busy, error, blockedUntil } = useConversation();
+  const { conversation, turns, sessionId, title, loadingHistory, emergency, busy, error, blockedUntil } = useConversation();
   const [draft, setDraft] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
@@ -51,6 +55,12 @@ export default function ConsultationScreen() {
     });
     return () => listener.remove();
   }, []);
+  useEffect(() => onHistoryDeleted(id => {
+    if (sessionId !== null && (id === null || id === sessionId)
+      || turns.some(turn => turn.storedSessionId !== undefined && (id === null || id === turn.storedSessionId))) {
+      setDraft(''); setDetail(null); setInputError(null);
+    }
+  }), [sessionId, turns]);
 
   function send() {
     if (disabled) return;
@@ -78,6 +88,18 @@ export default function ConsultationScreen() {
     ]);
   }
 
+  function openSaved(row: SavedSession) {
+    if (row.session_id === sessionId && !loadingHistory) { setMenu(false); return; }
+    const open = () => {
+      setMenu(false); setDraft(''); setDetail(null); setInputError(null); Keyboard.dismiss(); nearBottom.current = true;
+      void conversation.openHistory(row.session_id);
+    };
+    if (!turns.length && !draft) { open(); return; }
+    Alert.alert('상담 기록 열기', '현재 화면의 대화와 입력 내용을 닫고 선택한 상담을 불러올까요? 서버에 저장된 기록은 삭제하지 않습니다. 응급 안내는 계속 유효합니다.', [
+      { text: '취소', style: 'cancel' }, { text: '불러오기', onPress: open },
+    ]);
+  }
+
   async function logout() {
     if (logoutFlight.current) return;
     logoutFlight.current = true;
@@ -97,7 +119,7 @@ export default function ConsultationScreen() {
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={styles.header}>
         <Pressable accessibilityRole="button" accessibilityLabel="상담 메뉴 열기" onPress={() => setMenu(true)} style={styles.headerAction}><Text style={styles.menuIcon}>≡</Text></Pressable>
-        <Text accessibilityRole="header" style={styles.headerTitle}>{turns.length ? '건강 상담' : '새 상담'}</Text>
+        <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{title ?? (turns.length ? '건강 상담' : '새 상담')}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="새 상담 시작" disabled={loggingOut} onPress={newConversation} style={styles.headerAction}><Text style={styles.plus}>＋</Text></Pressable>
       </View>
       <EmergencyBanner emergency={emergency} compact />
@@ -110,7 +132,8 @@ export default function ConsultationScreen() {
         onContentSizeChange={() => { if (nearBottom.current && turns.length) scroll.current?.scrollToEnd({ animated: true }); }}
         onLayout={() => { if (nearBottom.current && turns.length) scroll.current?.scrollToEnd({ animated: true }); }}>
         <View style={styles.column}>
-          {!turns.length ? <View style={styles.intro}>
+          {loadingHistory ? <View style={styles.loading}><ActivityIndicator color={colors.primary} /><Text style={styles.caption}>이전 대화와 검사 상태를 불러오는 중이에요.</Text></View> : null}
+          {!turns.length && !loadingHistory ? <View style={styles.intro}>
             <View style={styles.logo}><Text style={styles.logoText}>AI</Text></View>
             <Text accessibilityRole="header" style={styles.title}>무엇이 궁금하세요?</Text>
             <Text style={styles.body}>건강 질문에 답변하고, 위험 표현과 근거를 함께 확인해 드려요.</Text>
@@ -126,8 +149,8 @@ export default function ConsultationScreen() {
               onPress={() => { setDraft(example); setInputError(null); input.current?.focus(); }} style={styles.example}><Text style={styles.exampleText}>{example}</Text></Pressable>)}
             <Text style={styles.caption}>현재는 질문 전송과 응급 단어 안내를 이용할 수 있어요. AI 답변 생성·모델 검사는 아직 연결되지 않았습니다.</Text>
           </View> : <>
-            <Text style={styles.historyNotice}>{sessionId !== null ? '개인정보를 가린 질문만 상담 기록에 저장합니다.'
-              : user?.save_history ? '서버 응답에 따라 상담 기록 저장 여부가 결정됩니다.' : '상담 내용 저장 미동의 · 현재 대화는 앱 메모리에서만 이어집니다.'}</Text>
+            <Text style={styles.historyNotice}>{!user?.save_history ? '상담 내용 저장 미동의 · 이후 질문은 저장하지 않습니다. 이전에 저장한 기록은 별도 삭제 전까지 유지됩니다.'
+              : sessionId !== null ? '개인정보를 가린 질문만 상담 기록에 저장합니다.' : '서버 응답에 따라 상담 기록 저장 여부가 결정됩니다.'}</Text>
             {turns.map(turn => <ChatTurnView key={turn.id} turn={turn} busy={busy} conversationEmergency={emergency} onRefresh={() => { void conversation.refresh(turn.id); }}
               onDetail={selection => { Keyboard.dismiss(); setDetail(selection); }} />)}
           </>}
@@ -151,14 +174,8 @@ export default function ConsultationScreen() {
         </View>
       </View>
     </KeyboardAvoidingView>
-    <Modal visible={menu} animationType="fade" transparent onRequestClose={() => setMenu(false)}>
-      <View style={styles.overlay}><View accessibilityViewIsModal style={styles.menuSheet}>
-        <Text style={styles.menuTitle}>{user?.nickname}님</Text>
-        <Button title="새 상담 시작" onPress={newConversation} />
-        <Button title="로그아웃" secondary loading={loggingOut} onPress={() => { void logout(); }} />
-        <Button title="닫기" secondary onPress={() => setMenu(false)} />
-      </View></View>
-    </Modal>
+    <HistoryPanel visible={menu} selectedId={sessionId} onClose={() => setMenu(false)} onNew={newConversation} onSelect={openSaved}
+      onSettings={() => { setMenu(false); Keyboard.dismiss(); router.push('./settings'); }} onLogout={() => { void logout(); }} loggingOut={loggingOut} />
     <Modal visible={detail !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetail(null)}>
       <SafeAreaView style={styles.safe}>
         <View style={styles.detailHeader}><Header title={detail?.kind === 'emergency' ? '응급 확률 상세' : '검사 근거'} onBack={() => setDetail(null)} /></View>
@@ -205,9 +222,7 @@ const styles = StyleSheet.create({
   disclaimer: { color: colors.muted, fontSize: 10, lineHeight: 16, textAlign: 'center', marginTop: space.xs },
   counter: { fontSize: fontSize.caption, color: colors.secondary, textAlign: 'right', marginTop: space.xs },
   error: { fontSize: fontSize.label, color: colors.danger, lineHeight: 19, marginBottom: space.xs },
-  overlay: { flex: 1, backgroundColor: '#00000055', justifyContent: 'center', padding: space.xl },
-  menuSheet: { width: '100%', maxWidth: 440, alignSelf: 'center', backgroundColor: colors.background, padding: space.xl, borderRadius: radius.card, gap: space.md },
-  menuTitle: { color: colors.text, fontSize: fontSize.heading, fontWeight: '700', marginBottom: space.sm },
+  loading: { paddingVertical: space.lg, gap: space.sm, alignItems: 'center' },
   detailHeader: { paddingHorizontal: space.lg },
   detailContent: { padding: space.lg },
 });
