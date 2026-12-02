@@ -301,6 +301,6 @@ if __name__ == "__main__":
     finally:
         cleanup()
         assert table_checksums() == before_checksums, "Existing table data checksum changed"
-        assert db("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE();") == before_schema == ["238", "40"]
-        print("PASS fixtures removed; all 24 original table data checksums, 238 columns and 40 FKs preserved", flush=True)
+        assert db("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE();") == before_schema == ["249", "40"]
+        print("PASS fixtures removed; all 24 original table data checksums, 249 columns and 40 FKs preserved", flush=True)
     print(f"SUCCESS: {COUNT} HTTP assertions plus concurrency, storage and privacy checks; no credentials printed.", flush=True)
