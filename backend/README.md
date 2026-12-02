@@ -44,6 +44,13 @@ Compose 서비스는 `backend`, 이미지 태그는 `guardrail-backend:local`, �
 - `USERS`의 15개 컬럼은 JPA에 명시적으로 매핑하며, 대소문자를 유지하는 물리 이름 전략을 쓴다.
   나머지 23개 테이블 전체의 엔티티 매핑은 후속 기능 개발 범위다.
 
+## DB 스키마 및 마이그레이션
+
+현재 스키마는 24개 테이블·249개 컬럼·40개 FK다. 신규 DB는 `src/main/resources/schema.sql`,
+기존 DB는 `db/migrations/20261202_01_ai_worker_result_storage.sql`을 사용한다.
+백업·격리 복원 검증·적용·부분 적용 확인·복구는 [DB 마이그레이션 안내](docs/database-migrations.md)를 따른다.
+애플리케이션 시작 시 SQL을 자동 실행하지 않으며 Flyway/Liquibase 의존성은 추가하지 않는다.
+
 ## 상태 확인과 접근 정책
 
 ```bash

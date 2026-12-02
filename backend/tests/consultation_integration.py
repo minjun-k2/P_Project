@@ -180,6 +180,6 @@ if __name__ == "__main__":
     finally:
         own_cleanup()
         assert auth.table_checksums() == before, "Original table data changed; details suppressed"
-        assert auth.db("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE();") == schema == ["238", "40"]
-        print("PASS synthetic fixtures removed; 24 original table checksums, 238 columns and 40 FKs preserved", flush=True)
+        assert auth.db("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE(); SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE();") == schema == ["249", "40"]
+        print("PASS synthetic fixtures removed; 24 original table checksums, 249 columns and 40 FKs preserved", flush=True)
     print(f"SUCCESS: {COUNT} HTTP assertions plus privacy, ownership, deletion and storage checks; no credentials printed.", flush=True)
