@@ -13,6 +13,10 @@ public enum ApiError {
     NOT_FOUND(404, 610, "대상 없음"),
     RATE_LIMIT(429, 616, "호출 한도 초과"),
     INACTIVE(403, 617, "탈퇴·정지 계정"),
+    WORKER_KEY(401, 701, "내부 API 인증 실패"),
+    WORKER_STALE(409, 711, "이미 종료되었거나 사용할 수 없는 작업"),
+    WORKER_BUSY(503, 708, "내부 API 일시 사용 불가"),
+    WORKER_SIZE(413, 601, "요청 크기 초과"),
     INTERNAL(500, 500, "서버 내부 오류");
 
     public final int status;

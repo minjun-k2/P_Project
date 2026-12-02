@@ -6,6 +6,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class WithdrawalCleanup {
     private final JdbcTemplate jdbc;
+    private kr.gachon.guardrail.worker.WorkerTaskService workers;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setWorkers(kr.gachon.guardrail.worker.WorkerTaskService workers) { this.workers=workers; }
 
     public WithdrawalCleanup(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -13,6 +16,7 @@ public class WithdrawalCleanup {
 
     // Called inside the account transaction, before removing identifying joins.
     public void anonymize(long userId) {
+        if(workers!=null) workers.clearUser(userId);
         jdbc.update("""
                 UPDATE REPORT_REVIEW rr JOIN REPORT p ON p.REPORT_ID = rr.REPORT_ID
                 LEFT JOIN CHECK_REQUEST r ON r.CHECK_ID = p.CHECK_ID

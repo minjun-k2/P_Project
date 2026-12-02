@@ -48,3 +48,12 @@ tasks.named('test') {
     maxParallelForks = 1
     jvmArgs '-XX:ActiveProcessorCount=1', '-XX:MaxMetaspaceSize=128m', '-XX:+UseSerialGC'
 }
+
+// Isolated MariaDB/HTTP integration harness; test classes are never packaged in bootJar.
+tasks.register('workerTestServer', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'kr.gachon.guardrail.worker.WorkerTestApplication'
+    maxHeapSize = '256m'
+    jvmArgs '-XX:ActiveProcessorCount=1', '-XX:MaxMetaspaceSize=128m', '-XX:+UseSerialGC'
+}

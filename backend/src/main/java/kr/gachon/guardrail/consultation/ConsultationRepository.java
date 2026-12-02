@@ -15,6 +15,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ConsultationRepository {
     private final JdbcTemplate jdbc;
+    private kr.gachon.guardrail.worker.WorkerTaskService workers;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setWorkers(kr.gachon.guardrail.worker.WorkerTaskService workers) { this.workers=workers; }
     public ConsultationRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     public void requireOwner(long sessionId, long userId) {
@@ -57,7 +60,7 @@ public class ConsultationRepository {
 
     public Map<String, Object> check(String id, long userId) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT r.*, (SELECT t.PAYLOAD FROM CHECK_TASK t WHERE t.CHECK_ID=r.CHECK_ID
+                SELECT r.*, (SELECT COALESCE(t.RESULT_META,t.PAYLOAD) FROM CHECK_TASK t WHERE t.CHECK_ID=r.CHECK_ID
                     ORDER BY t.TASK_ID DESC LIMIT 1) AS PROCESSING_METADATA
                 FROM CHECK_REQUEST r WHERE r.CHECK_ID=?
                 """, id);
@@ -69,11 +72,13 @@ public class ConsultationRepository {
     }
 
     public void beginGeneration(String id, String metadata) {
+        if(workers!=null && workers.managed(id)) { workers.generationStarted(id,metadata); return; }
         jdbc.update("UPDATE CHECK_REQUEST SET STATUS='RUNNING',FINAL_GRADE='PENDING',COMPLETED_AT=NULL WHERE CHECK_ID=?", id);
         jdbc.update("UPDATE CHECK_TASK SET PAYLOAD=? WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'", metadata, id);
     }
 
     public void generationUnavailable(String id, String metadata, LocalDateTime now) {
+        if(workers!=null && workers.managed(id)) { workers.generationUnavailable(id,metadata); return; }
         jdbc.update("UPDATE CHECK_REQUEST SET STATUS='FAILED',FINAL_GRADE='UNCHECKED',COMPLETED_AT=? WHERE CHECK_ID=?", now, id);
         jdbc.update("UPDATE CHECK_TASK SET PAYLOAD=? WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'", metadata, id);
     }
@@ -92,6 +97,7 @@ public class ConsultationRepository {
     /** Called after rechecking the account lock, ownership and current saving consent. */
     public boolean finishGeneration(String id, long userId, String answer, String model, String metadata,
                                     boolean save, boolean preview, LocalDateTime now) {
+        if(workers!=null && workers.managed(id)) return workers.finishGeneration(id,userId,answer,model,metadata,save);
         int changed = jdbc.update("""
                 UPDATE CHECK_REQUEST SET STATUS='FAILED',FINAL_GRADE='UNCHECKED',COMPLETED_AT=?,
                     ANSWER_MASKED=?,SOURCE_AI=? WHERE CHECK_ID=? AND USER_ID=? AND STATUS='RUNNING'
@@ -153,7 +159,12 @@ public class ConsultationRepository {
                 LEFT JOIN CHECK_REQUEST r ON r.CHECK_ID=(SELECT q.CHECK_ID FROM CHECK_REQUEST q
                     WHERE q.MESSAGE_ID=m.MESSAGE_ID AND q.USER_ID=?
                     ORDER BY q.REQUESTED_AT DESC,q.CHECK_ID DESC LIMIT 1)
-                WHERE m.SESSION_ID=? AND (m.SENDER<>'AI' OR ?) ORDER BY m.MESSAGE_ID
+                WHERE m.SESSION_ID=? AND (m.SENDER<>'AI' OR ? OR EXISTS (
+                    SELECT 1 FROM CHECK_REQUEST checked WHERE checked.USER_ID=? AND checked.STATUS='DONE'
+                    AND checked.SCOPE IN ('IN','OUT') AND checked.ANSWER_MASKED=m.CONTENT_MASKED
+                    AND checked.MESSAGE_ID=(SELECT previous.MESSAGE_ID FROM CONSULT_MESSAGE previous
+                        WHERE previous.SESSION_ID=m.SESSION_ID AND previous.SENDER='USER' AND previous.MESSAGE_ID<m.MESSAGE_ID
+                        ORDER BY previous.MESSAGE_ID DESC LIMIT 1))) ORDER BY m.MESSAGE_ID
                 """, (rs, row) -> {
                     Map<String, Object> result = new java.util.LinkedHashMap<>();
                     result.put("message_id", rs.getLong("MESSAGE_ID"));
@@ -163,7 +174,7 @@ public class ConsultationRepository {
                     result.put("final_grade", rs.getString("FINAL_GRADE"));
                     result.put("created_at", rs.getTimestamp("CREATED_AT").toLocalDateTime().atOffset(ZoneOffset.ofHours(9)).toString());
                     return result;
-                }, userId, sessionId, uncheckedPreview);
+                }, userId, sessionId, uncheckedPreview, userId);
     }
 
     public void update(long id, String title, Boolean pinned, LocalDateTime now) {
