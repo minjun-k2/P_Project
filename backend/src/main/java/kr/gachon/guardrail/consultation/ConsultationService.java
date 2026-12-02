@@ -34,6 +34,12 @@ public class ConsultationService {
     private final ConsultationHistoryCleanup cleanup;
     private final ObjectMapper json;
     private final ConsultationLlmService llm;
+    private kr.gachon.guardrail.worker.WorkerTaskService workers;
+    private kr.gachon.guardrail.worker.WorkerResultReader workerResults;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setWorkers(kr.gachon.guardrail.worker.WorkerTaskService workers, kr.gachon.guardrail.worker.WorkerResultReader reader) {
+        this.workers=workers; this.workerResults=reader;
+    }
     private final SecureRandom random = new SecureRandom();
 
     public ConsultationService(AccountService accounts, ConsultationRepository repository,
@@ -60,7 +66,8 @@ public class ConsultationService {
         limits.acquire(account.userId(), result.emergency());
         // Under the same account lock: reject overlapping questions before saving a new USER row.
         // This preserves USER -> AI history order even if a client bypasses duplicate-submit protection.
-        if (result.canForward() && llm.configured() && llm.accountBusy(account.userId())) {
+        if (result.canForward() && llm.configured() && (llm.accountBusy(account.userId())
+                || workers!=null && workers.busy(account.userId()))) {
             throw new QuestionRateLimiter.LimitExceeded(2, result.emergency());
         }
         LocalDateTime now = now();
@@ -91,7 +98,21 @@ public class ConsultationService {
             }
         }
         if (checkId == null) throw new ApiException(ApiError.INTERNAL);
+        boolean queued=workers!=null && workers.active() && result.canForward();
+        if(queued) {
+            try { workers.start(checkId,account.userId(),account.saveHistory(),result.requireMaskedText(),result.emergency().immediate119()); }
+            catch(ApiException exception) {
+                if(exception.error==ApiError.RATE_LIMIT) throw new QuestionRateLimiter.LimitExceeded(2,result.emergency());
+                throw exception;
+            }
+        }
         reason = llm.begin(principal, checkId, savedSession, messageId, result);
+        if(queued) {
+            if(!"LLM_GENERATING".equals(reason)) workers.generationUnavailable(checkId,"{\"reason\":\""+reason+"\"}");
+            var response=ApiResponse.of(202,"접수","session_id",savedSession,"message_id",messageId,"check_id",checkId);
+            response.putAll(workerResults.result(repository.check(checkId,account.userId()),account.userId(),llm.previewAllowed()));
+            return response;
+        }
         boolean generating = "LLM_GENERATING".equals(reason);
         return ApiResponse.of(202, "접수", "session_id", savedSession, "message_id", messageId, "check_id", checkId,
                 "status", generating ? "RUNNING" : "FAILED", "final_grade", generating ? "PENDING" : "UNCHECKED",
@@ -145,6 +166,10 @@ public class ConsultationService {
     public Map<String, Object> check(AuthenticatedUser principal, String checkId) {
         long userId = accounts.lockCurrentAccount(principal).userId();
         Map<String, Object> row = repository.check(checkId, userId);
+        if(row.get("RULE_HIT")!=null && workerResults!=null) {
+            var response=ApiResponse.ok("check_id",checkId);
+            response.putAll(workerResults.result(row,userId,llm.previewAllowed())); return response;
+        }
         var generated = llm.result(row, userId);
         if (generated != null) {
             var response = ApiResponse.ok("check_id", checkId, "department", null, "truncated", false,

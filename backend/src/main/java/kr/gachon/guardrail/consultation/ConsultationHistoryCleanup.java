@@ -9,10 +9,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class ConsultationHistoryCleanup {
     private final JdbcTemplate jdbc;
+    private kr.gachon.guardrail.worker.WorkerTaskService workers;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setWorkers(kr.gachon.guardrail.worker.WorkerTaskService workers) { this.workers=workers; }
     public ConsultationHistoryCleanup(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     /** Called under the account lock. Preserve check/report/evidence/statistics rows, remove private text. */
     public int delete(long userId, Long sessionId, LocalDateTime now) {
+        if(workers!=null) workers.clearHistory(userId,sessionId);
         String scope = "s.USER_ID=?" + (sessionId == null ? "" : " AND s.SESSION_ID=?");
         Object[] args = sessionId == null ? new Object[]{userId} : new Object[]{userId, sessionId};
         String joins = " JOIN CONSULT_MESSAGE m ON m.MESSAGE_ID=r.MESSAGE_ID JOIN CONSULT_SESSION s ON s.SESSION_ID=m.SESSION_ID ";
@@ -34,6 +38,7 @@ public class ConsultationHistoryCleanup {
                     r.STATUS=IF(r.STATUS IN ('QUEUED','RUNNING'),'FAILED',r.STATUS)
                 WHERE
                 """ + scope, parameters.toArray());
+        if(workers!=null && sessionId==null) workers.cancelUnsaved(userId);
         jdbc.update("DELETE m FROM CONSULT_MESSAGE m JOIN CONSULT_SESSION s ON s.SESSION_ID=m.SESSION_ID WHERE " + scope, args);
         return jdbc.update("DELETE s FROM CONSULT_SESSION s WHERE " + scope, args);
     }

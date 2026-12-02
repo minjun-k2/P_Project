@@ -129,6 +129,9 @@ python3 -B /home/hyungjin/P_Project/backend/tests/auth_integration.py
 
 ## 상담 기록 API
 
+AI 워커용 내부 API·작업 임대·결과 저장 및 공개 정책은 [워커 API 안내](docs/worker-api.md)를 참고한다.
+WORKER_ENABLED는 기본 false이며 WORKER_TOKEN을 함께 설정해야 활성화된다.
+
 JWT USER 인증이 필요한 상담·검사 조회 API 8개를 제공한다.
 [상담 API 설명](docs/consultations.md)에 요청·응답, 저장 동의, 미검사 상태와 삭제 정책을 정리했다.
 OpenAI 답변 생성 설정과 공개 정책은 [OpenAI 연동 문서](docs/openai.md)를 참고한다.
