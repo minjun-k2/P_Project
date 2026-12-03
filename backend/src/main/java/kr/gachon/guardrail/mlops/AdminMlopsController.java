@@ -15,8 +15,33 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/admin")
 public class AdminMlopsController {
     private final MlopsService mlops;
+    private final EvidenceDocService docs;
 
-    public AdminMlopsController(MlopsService mlops) { this.mlops = mlops; }
+    public AdminMlopsController(MlopsService mlops, EvidenceDocService docs) { this.mlops = mlops; this.docs = docs; }
+
+    // ------------------------------------------------------------ 근거 문서 (A15)
+    @GetMapping("/evidence-documents")
+    Map<String, Object> documents() {
+        var out = ApiResponse.ok();
+        out.putAll(docs.list());
+        return out;
+    }
+
+    @PostMapping("/evidence-documents")
+    Map<String, Object> addDocument(@AuthenticationPrincipal AuthenticatedUser user, @RequestBody JsonNode body) {
+        return ApiResponse.ok("document", docs.register(body, user.userId()));
+    }
+
+    @DeleteMapping("/evidence-documents/{documentId}")
+    Map<String, Object> deleteDocument(@PathVariable("documentId") @Positive long documentId) {
+        docs.delete(documentId);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/evidence-documents/reindex")
+    Map<String, Object> reindex(@AuthenticationPrincipal AuthenticatedUser user, @RequestBody JsonNode body) {
+        return ApiResponse.ok("job", docs.reindex(body, user.userId(), mlops));
+    }
 
     @GetMapping("/model-versions")
     Map<String, Object> versions(@RequestParam(name = "model") String model) {

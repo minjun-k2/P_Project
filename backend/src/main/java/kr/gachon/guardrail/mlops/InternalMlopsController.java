@@ -23,8 +23,15 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/internal/mlops")
 public class InternalMlopsController {
     private final MlopsService mlops;
+    private final EvidenceDocService docs;
 
-    public InternalMlopsController(MlopsService mlops) { this.mlops = mlops; }
+    public InternalMlopsController(MlopsService mlops, EvidenceDocService docs) { this.mlops = mlops; this.docs = docs; }
+
+    /** 학습 쪽: 새 색인에 넣을 색인 대기 문서와 문단 원문 (?job=재색인 작업 번호면 그 작업에 담긴 문서만) */
+    @GetMapping("/evidence-documents/pending")
+    Map<String, Object> pendingDocuments(@RequestParam(name = "job", required = false) @Positive Long job) {
+        return ApiResponse.ok("documents", docs.pending(job).get("documents"));
+    }
 
     @GetMapping("/active-versions")
     ResponseEntity<Map<String, Object>> active() {

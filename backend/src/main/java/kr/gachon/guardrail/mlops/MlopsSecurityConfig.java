@@ -48,7 +48,7 @@ public class MlopsSecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/internal/mlops/model-versions",
                                 "/internal/mlops/model-versions/{versionId}/evidence",
                                 "/internal/mlops/training-jobs/{jobId}/events").hasRole("TRAINER")
-                        .requestMatchers(HttpMethod.GET, "/internal/mlops/training-jobs/next").hasRole("TRAINER")
+                        .requestMatchers(HttpMethod.GET, "/internal/mlops/training-jobs/next", "/internal/mlops/evidence-documents/pending").hasRole("TRAINER")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint((q, r, x) -> errors.write(r, ApiError.WORKER_KEY))
                         .accessDeniedHandler((q, r, x) -> errors.write(r, ApiError.FORBIDDEN)))

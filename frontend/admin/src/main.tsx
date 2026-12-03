@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 import { AuthProvider, useAuth } from "./auth";
 import Layout from "./components/Layout";
 import Dashboard from "./pages/Dashboard";
+import EvidenceDocs from "./pages/EvidenceDocs";
 import JobDetail from "./pages/JobDetail";
 import Jobs from "./pages/Jobs";
 import Login from "./pages/Login";
@@ -32,6 +33,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/jobs/:id" element={<JobDetail />} />
             <Route path="/workers" element={<Workers />} />
+            <Route path="/evidence" element={<EvidenceDocs />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

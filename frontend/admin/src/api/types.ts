@@ -126,3 +126,30 @@ export interface Session {
   nickname: string | null;
   login_id: string;
 }
+
+/** 근거 문서 (EVIDENCE_DOCUMENT, 와이어프레임 A15). PENDING 색인 대기 · INDEXED 색인됨 */
+export interface EvidenceDocument {
+  document_id: number;
+  source_type: string;
+  source_name: string;
+  source_year: string | null;
+  paragraphs: number | null;
+  status: "PENDING" | "INDEXED" | string;
+  indexed_version: { version_id: number; version_no: number; status: VersionStatus } | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface EvidenceDocList {
+  items: EvidenceDocument[];
+  active_index: { version_id: number; version_no: number } | null;
+  open_reindex_job: { job_id: number; status: JobStatus } | null;
+  source_types: string[];
+}
+
+export interface NewEvidenceDoc {
+  source_type: string;
+  source_name: string;
+  source_year: string;
+  text: string;
+}

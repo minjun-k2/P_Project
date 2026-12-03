@@ -18,6 +18,17 @@
 
 교체는 자동으로 하지 않는다(멘토링 반영: 관리자가 기록을 보고 결정). 학습 실행도 지금은 사람이 한다. 학과 서버를 쓰게 되면 2~4를 학습 워커가 돌면 된다.
 
+## 근거 문서 추가 → 재색인 (관리자 웹 '근거 문서', 와이어프레임 A15)
+
+1. 관리자가 문서(.txt·.md, 1MB)와 출처(유형·이름·연도)를 올림 → 빈 줄 기준으로 문단을 나눠 DB에 '색인 대기'(임시 근거 ID `P<문서>-<순번>`)
+2. '재색인 요청' → 색인 대기 문서 목록을 담은 IDX 재색인(REINDEX) 작업이 대기열에 들어감 (진행 중인 재색인이 있으면 409 · 956)
+3. 학습 담당: `jobs next --model IDX` → `docs pending --job <작업>`으로 문단 JSONL을 받아 근거 문서에 더하고 색인을 새로 만듦
+   (**임경섭 `build_evidence.py`에 이 JSONL을 읽는 부분을 붙여야 함** — 한 줄 `{document_id, source_type, source_name, source_year, paragraph_no, text}`)
+4. `register --model IDX --dir <새 색인> --job <작업> --operator <관리자>` → 새 색인이 '대기'로 등록되고, 작업에 담긴 문서는 '색인됨'으로 바뀜
+5. 관리자가 AI 버전 → IDX에서 운영으로 교체
+
+설계서는 파일을 서명 URL로 Cloud Storage에 올리지만 아직 연동이 없어 글을 API 본문으로 받는다. 원문은 관리자 화면에 보이지 않는다(AI Hub 원문 표시 여부 미정, `SHOW_TEXT='N'`).
+
 ## 시험 통과 규칙 (승격 검증셋)
 
 `backend/.../mlops/PromotionGate.java`와 관리자 웹 `src/api/metrics.ts`가 같은 규칙이다. **안전 핵심 규칙은 운영보다 조금이라도 낮으면 탈락**이고, 탈락 버전은 교체 버튼이 없다(409 · 951).
@@ -53,6 +64,7 @@
 ```bash
 python ai/mlops/mlops_cli.py register --model M1 --dir data/models/m1/<빌드키> [--job 8] [--metric auc=0.75] [--mlflow-run-id ...]
 python ai/mlops/mlops_cli.py jobs next [--model M2] [--runner "ceprj3 A5000"]      # 없으면 끝 코드 3
+python ai/mlops/mlops_cli.py docs pending --job 9                                    # 재색인 작업에 담긴 근거 문서 → data/m2/extra_documents/job-9.jsonl
 python ai/mlops/mlops_cli.py jobs event 8 --progress 0.5 --message "2/4 에폭"
 python ai/mlops/mlops_cli.py jobs event 8 --status FAILED --message "CUDA 메모리 부족" --error-code 941
 python ai/mlops/mlops_cli.py --dry-run register ...                                  # 보내지 않고 내용만 출력
@@ -70,9 +82,10 @@ python ai/mlops/mlops_cli.py --dry-run register ...                             
 | 학습 키 | `POST /internal/mlops/model-versions` | 버전 등록 `{model_name, artifact_path, artifact_sha256, promo_version, metrics, job_id?, mlflow_run_id?}` |
 | 학습 키 | `POST /internal/mlops/model-versions/{id}/evidence` | IDX 근거 문단 `{operator, data_version, items: [{evidence_id, source_type, source, text, disease, show_text}]}` (1,000개까지) |
 | 학습 키 | `GET /internal/mlops/training-jobs/next?model=&runner=` | 대기 작업 가져가기 (없으면 204) |
+| 학습 키 | `GET /internal/mlops/evidence-documents/pending?job=` | 관리자가 올린 색인 대기 근거 문서와 문단 원문 (재색인 작업 번호를 주면 그 작업에 담긴 것만) |
 | 학습 키 | `POST /internal/mlops/training-jobs/{id}/events` | `{status: RUNNING·EVALUATED·FAILED, progress, message, error_code}` |
 
-새 오류 코드: 951 교체할 수 없는 버전 · 952 되돌릴 버전 없음 · 953 다른 색인 버전에 있는 근거 ID · 954 이미 끝난 작업.
+새 오류 코드: 951 교체할 수 없는 버전 · 952 되돌릴 버전 없음 · 953 다른 색인 버전에 있는 근거 ID · 954 이미 끝난 작업 · 955 색인 대기 문서만 지울 수 있음 · 956 진행 중인 재색인 있음.
 관리자 API(`/api/admin/**`)는 [`frontend/admin/관리자API_초안.md`](../../frontend/admin/관리자API_초안.md).
 
 ## 시험
