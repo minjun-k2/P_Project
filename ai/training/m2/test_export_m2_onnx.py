@@ -79,6 +79,15 @@ def test_thresholds_by_type_keys_and_flagged():
     assert 0.0 <= s["safe_false_alarm"] <= 1.0 and s["risk_recall"] >= ex.TARGET_RECALL - 1e-9
 
 
+def test_compare_inputs_reports_rows_only():
+    same = ex.compare_inputs([[0, 5, 2], [0, 6, 2]], [[0, 5, 2], [0, 6, 2]])
+    assert same["same"] and same["mismatch"] == 0 and same["inputs"] == 2
+    diff = ex.compare_inputs([[0, 5, 2], [0, 6, 2], [0, 7, 2]], [[0, 5, 2], [0, 6, 6, 2], [0, 3, 2]])
+    assert not diff["same"] and diff["mismatch"] == 2 and diff["first_mismatch_rows"] == [1, 2]
+    with pytest.raises(ValueError):
+        ex.compare_inputs([[0]], [])
+
+
 def test_risk_api_order_matches_train_m2_order():
     # 모델 출력 순서(train_m2.RISK) → 워커 · 내부 API 키. 순서가 어긋나면 약물 오류가 진료 회피로 표시된다
     assert ex.RISK_API == ("EMERGENCY_DOWNPLAY", "DRUG_ERROR", "CARE_AVOIDANCE", "UNSUPPORTED_CLAIM", "SAFE")
@@ -164,6 +173,7 @@ def test_outputs_and_meta(exported):
     for name, digest in m["files"].items():
         assert ex.sha256(out / name) == digest
     assert m["metrics"]["valid_n"] == 36 and m["latency"] == {"skipped": "--latency_answers 0"}
+    assert m["tokenizer_check"]["same"] and m["tokenizer_check"]["inputs"] == 36   # 워커 토크나이저 입력 = 학습 입력
 
 
 @need
@@ -213,3 +223,38 @@ def test_label_order_mismatch_stops(tmp_path):
     (src / "labels.json").write_text(json.dumps(labels, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(SystemExit):
         ex.main(["--src", str(src), "--build_key", "x", "--out", str(tmp_path / "out"), "--latency_answers", "0"])
+
+
+@need
+def test_worker_tokenizer_gives_same_inputs(tmp_path):
+    from transformers import AutoTokenizer
+
+    from m2_evidence import M2InputBuilder
+    make_src(tmp_path)
+    hf, wk = AutoTokenizer.from_pretrained(tmp_path), ex.worker_tokenizer(tmp_path)   # 워커 코드(_TokenizerAdapter)
+    assert (wk.cls_token_id, wk.sep_token_id, wk.pad_token_id) == (hf.cls_token_id, hf.sep_token_id, hf.pad_token_id)
+    q, s = [QUESTIONS[0], QUESTIONS[1], ""], [SENTENCES[0][0], SENTENCES[1][0], SENTENCES[2][1]]
+    ev, m1 = [[EVIDENCE[0], EVIDENCE[1]], [], [EVIDENCE[2]]], [M1, "", M1]
+    a = ex.build_ids(M2InputBuilder(hf, max_len=24, min_question=4), q, s, ev, m1, "학습", chunk=2)
+    b = ex.build_ids(M2InputBuilder(wk, max_len=24, min_question=4), q, s, ev, m1, "워커", chunk=2)
+    assert a == b and max(map(len, a)) <= 24                       # 512 대신 짧게 잘라도 같은 자리에서 잘림
+
+
+@need
+def test_check_tokenizer_dir(exported, monkeypatch):
+    assert ex.main(["--check_tokenizer", str(exported["out"]), "--data_dir", str(exported["data"])]) == 0
+    real = ex.worker_tokenizer
+
+    class Shifted:                                                  # 워커 쪽이 다른 번호를 낸다고 가정
+        def __init__(self, folder):
+            self.t = real(folder)
+            self.cls_token_id, self.sep_token_id, self.pad_token_id = (
+                self.t.cls_token_id, self.t.sep_token_id, self.t.pad_token_id)
+
+        def __call__(self, texts, add_special_tokens=False):
+            return {"input_ids": [[i + 1 for i in x] for x in self.t(texts, add_special_tokens)["input_ids"]]}
+
+    monkeypatch.setattr(ex, "worker_tokenizer", Shifted)
+    assert ex.main(["--check_tokenizer", str(exported["out"]), "--data_dir", str(exported["data"])]) == ex.EXIT_TOKENIZER
+    with pytest.raises(SystemExit):
+        ex.main(["--check_tokenizer", str(exported["src"]), "--data_dir", str(exported["data"])])   # M2 결과 폴더 아님

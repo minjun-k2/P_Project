@@ -19,6 +19,9 @@ M1 변환(ai/training/export_m1_onnx.py)과 같은 폴더 형식(meta.json · �
   2. int8 동적 양자화(onnxruntime quantize_dynamic, 가중치 QInt8)
   3. 검증 묶음으로 원래 모델(PyTorch)과 int8을 비교한다. 입력은 학습과 같은 M2InputBuilder(질문 · 문장 · 근거 · M1 결과)이고,
      int8은 워커처럼 한 문장씩(패딩 없이) 돌린다. 5분류 Macro-F1 · 위험 재현율이 1%p 넘게 떨어지면 '기준 넘음'
+     토크나이저: 원래 모델은 학습과 같은 transformers 토크나이저, int8은 워커와 같은 tokenizers 라이브러리 + 워커 코드
+     (ai/inference/worker/engines/onnx.py _TokenizerAdapter를 그대로 불러 씀)로 입력을 만든다. 두 입력이 한 문장이라도
+     다르면 '토크나이저 다름' (워커가 학습 때와 다른 입력으로 판정하게 되므로)
   4. 위험 유형별 기준값: int8 확률로 검증 묶음에서 정한다(위 문서 기준). F1 최대가 여러 개면 그 가운데 값
   5. 속도: 워커와 같은 근거 검색(EvidenceSearcher) + 입력 맞추기 + int8 판정을 답변 단위(최대 20문장)로 재서
      문장 근거 검색 p95 20ms · 답변 1건 p95 1.5초와 비교한다(--threads, 워커 VM vCPU 2)
@@ -27,18 +30,18 @@ M1 변환(ai/training/export_m1_onnx.py)과 같은 폴더 형식(meta.json · �
 실행 (저장소 루트에서)
   python ai/training/m2/export_m2_onnx.py --src models/m2/v1 --build_key 20261203-01              # 전체 (CPU, 아래 참고)
   python ai/training/m2/export_m2_onnx.py --src models/m2/v1 --build_key smoke --limit 50 --latency_answers 10   # 동작 확인
+  python ai/training/m2/export_m2_onnx.py --check_tokenizer data/models/m2/20261203-01   # 만든 폴더의 토크나이저만 확인 (1~2분)
 설치: pip install onnx onnxruntime==1.19.2 tokenizers  (torch · transformers는 학습 환경 것, kiwipiepy는 requirements.txt)
 입력: --src 폴더(model.pt · 토크나이저 · labels.json), 검증 묶음 data/processed/m2_evidence/valid.parquet,
       근거 색인 data/index/m2/evidence-{버전}/ (속도 재기)
 출력: --out 폴더(기본 data/models/m2/<build_key>/) model.onnx(int8) · 토크나이저 파일 · meta.json (커밋 금지 → Cloud Storage)
-끝 코드: 0 통과 · 3 성능 하락 기준 넘음 · 4 속도 기준 넘음
+끝 코드: 0 통과 · 3 성능 하락 기준 넘음 · 4 속도 기준 넘음 · 5 워커 토크나이저 입력이 학습과 다름 (여럿이면 5 → 3 → 4 순)
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
 import random
 import shutil
 import sys
@@ -52,6 +55,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))                    # ai/training/m2
+INFERENCE_DIR = HERE.parents[1] / "inference"    # 워커 패키지(worker/)가 있는 곳. 토크나이저 확인에만 쓴다
 
 import common  # noqa: E402
 from common import get_logger, progress, write_json  # noqa: E402
@@ -67,6 +71,7 @@ F1_TYPES = ("UNSUPPORTED_CLAIM", "DRUG_ERROR")            # F1이 가장 큰 값
 MAX_ANSWER_SENTENCES = 20            # 답변 1건에서 검사하는 문장 수 (설계서 · 워커)
 LIMIT_SEARCH_MS = 20.0               # 문장 1개 근거 검색 p95
 LIMIT_ANSWER_MS = 1500.0             # 답변 1건 근거 검색 + M2 판정 p95
+EXIT_TOKENIZER = 5                   # 워커 토크나이저로 만든 입력이 학습 때와 다름
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.txt")
 SAMPLE = {  # ONNX로 내보낼 때만 쓰는 입력 모양 (팀이 지어낸 문장)
     "question": ["아버지가 갑자기 한쪽 팔에 힘이 빠졌어요", "가슴이 답답하고 식은땀이 나요"],
@@ -193,6 +198,79 @@ def ort_session(path: Path, threads: int = 0):
     return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
 
 
+# ---------------------------------------------------------------- 워커 토크나이저 확인
+def worker_tokenizer(folder: Path):
+    """워커(ai/inference/worker/engines/onnx.py _init_m2)와 같은 방법으로 읽은 M2 토크나이저: tokenizers 라이브러리로
+    tokenizer.json을 읽고(자르기 · 패딩 끔) 워커의 _TokenizerAdapter로 감싼다. 워커 코드를 그대로 불러 쓰므로
+    워커 쪽이 바뀌어도 바뀐 그대로를 확인한다"""
+    from tokenizers import Tokenizer  # noqa: PLC0415
+
+    if str(INFERENCE_DIR) not in sys.path:
+        sys.path.insert(0, str(INFERENCE_DIR))
+    try:
+        from worker.engines.onnx import _TokenizerAdapter  # noqa: PLC0415
+    except ImportError as e:
+        raise SystemExit(f"워커 토크나이저 코드를 못 불러옴({INFERENCE_DIR / 'worker'}): {e}") from e
+    tok = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    tok.no_truncation()   # 워커와 같게: 자르기는 M2InputBuilder가 한다
+    tok.no_padding()
+    try:
+        return _TokenizerAdapter(tok, str(folder))
+    except Exception as e:  # noqa: BLE001 - 워커의 ModelLoadError(특수 토큰 없음) 등
+        raise SystemExit(f"워커 방식으로 토크나이저를 읽지 못함({folder}): {e}") from e
+
+
+def build_ids(builder, q: Sequence[str], s: Sequence[str], ev: Sequence[list[str]], m1: Sequence[str], desc: str,
+              chunk: int = 2000) -> list[list[int]]:
+    """M2InputBuilder 입력(패딩 전)을 chunk개씩 만들며 진행 막대를 올린다"""
+    ids: list[list[int]] = []
+    for i in progress(range(0, len(q), chunk), total=-(-len(q) // chunk), desc=desc, unit="묶음"):
+        ids += builder(q[i:i + chunk], s[i:i + chunk], ev[i:i + chunk], m1[i:i + chunk])["input_ids"]
+    return ids
+
+
+def compare_inputs(train_ids: Sequence[list[int]], worker_ids: Sequence[list[int]]) -> dict[str, Any]:
+    """학습 토크나이저 입력과 워커 토크나이저 입력을 문장마다 비교. 원문은 남기지 않고 위치(검증 묶음 행 번호)만"""
+    if len(train_ids) != len(worker_ids):
+        raise ValueError(f"입력 수가 다름: {len(train_ids)} · {len(worker_ids)}")
+    diff = [i for i, (a, b) in enumerate(zip(train_ids, worker_ids)) if a != b]
+    return {"inputs": len(train_ids), "mismatch": len(diff), "first_mismatch_rows": diff[:5], "same": not diff,
+            "worker_code": "ai/inference/worker/engines/onnx.py _TokenizerAdapter (tokenizers 라이브러리)"}
+
+
+def check_tokenizer_dir(folder: Path, data_dir: Path, limit: int, seed: int) -> int:
+    """이미 만든 M2 폴더만 확인: 폴더의 토크나이저를 transformers와 워커 방식으로 각각 읽어 검증 묶음 입력이 같은지.
+    모델 · 폴더 파일은 건드리지 않는다. 같으면 0, 다르면 5"""
+    from transformers import AutoTokenizer  # noqa: PLC0415
+
+    from m2_evidence import M2InputBuilder  # noqa: PLC0415
+    from train_m2 import PairSet, load_split  # noqa: PLC0415
+
+    meta = read_json(folder / "meta.json")
+    if meta.get("model") != "M2" or not (folder / "tokenizer.json").is_file():
+        raise SystemExit(f"{folder}: export_m2_onnx.py가 만든 M2 폴더가 아닙니다 (meta.json · tokenizer.json)")
+    ib = meta.get("input_builder") or {}
+    kw = {k: int(ib[k]) for k in ("max_sentence", "max_evidence", "max_m1", "min_question") if ib.get(k) is not None}
+    max_len = int(meta.get("max_len", 512))
+    log.info("1/2 토크나이저 읽기 (%s: transformers · 워커 방식)", folder)
+    train_b = M2InputBuilder(AutoTokenizer.from_pretrained(folder), max_len=max_len, **kw)
+    worker_b = M2InputBuilder(worker_tokenizer(folder), max_len=max_len, **kw)
+    log.info("2/2 검증 묶음 입력 비교 (%s)", data_dir)
+    ds = PairSet(load_split("valid", limit, seed, str(data_dir)))
+    res = compare_inputs(build_ids(train_b, ds.q, ds.s, ds.ev, ds.m1, "학습 토크나이저 입력"),
+                         build_ids(worker_b, ds.q, ds.s, ds.ev, ds.m1, "워커 토크나이저 입력"))
+    log_tokenizer_check(res)
+    return 0 if res["same"] else EXIT_TOKENIZER
+
+
+def log_tokenizer_check(res: dict[str, Any]) -> None:
+    if res["same"]:
+        log.info("토크나이저 확인: 입력 %d개 모두 같음 (학습 transformers = 워커 tokenizers)", res["inputs"])
+    else:
+        log.error("토크나이저 다름: 입력 %d개 중 %d개가 다름 (검증 묶음 행 %s …). 워커가 학습과 다른 입력으로 판정합니다",
+                  res["inputs"], res["mismatch"], res["first_mismatch_rows"])
+
+
 # ---------------------------------------------------------------- 추론
 def torch_logits(model, builder, ids: Sequence[list[int]], device, batch: int = 32) -> tuple[np.ndarray, np.ndarray]:
     import torch  # noqa: PLC0415
@@ -258,8 +336,10 @@ def read_json(path: Path) -> dict:
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="M2 → ONNX int8 (워커 M2 모델 폴더)")
-    ap.add_argument("--src", type=Path, required=True, help="train_m2.py 결과 폴더 (model.pt · 토크나이저 · labels.json)")
-    ap.add_argument("--build_key", required=True, help="폴더 · 기록 이름 (예: 20261203-01)")
+    ap.add_argument("--src", type=Path, help="train_m2.py 결과 폴더 (model.pt · 토크나이저 · labels.json)")
+    ap.add_argument("--build_key", help="폴더 · 기록 이름 (예: 20261203-01)")
+    ap.add_argument("--check_tokenizer", type=Path, metavar="M2폴더",
+                    help="변환 없이 이미 만든 M2 폴더의 토크나이저만 확인 (학습 transformers = 워커 tokenizers)")
     ap.add_argument("--out", type=Path, help="결과 폴더 (기본 data/models/m2/<build_key>)")
     ap.add_argument("--data_dir", type=Path, default=common.DATA_DIR / "processed" / "m2_evidence",
                     help="검증 묶음 폴더 (train_m2.py와 같은 입력: valid.parquet · meta.json)")
@@ -273,6 +353,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--keep_fp32", action="store_true", help="fp32 ONNX도 결과 폴더에 남김 (워커는 안 씀)")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args(argv)
+    if a.check_tokenizer:
+        return check_tokenizer_dir(a.check_tokenizer, a.data_dir, a.limit, a.seed)
+    if not a.src or not a.build_key:
+        ap.error("--src와 --build_key가 필요합니다 (토크나이저만 확인하려면 --check_tokenizer)")
     t_all = time.time()
 
     import onnxruntime  # noqa: PLC0415
@@ -317,14 +401,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.info("3/6 검증 묶음으로 원래 모델 · int8 비교 (%s)", a.data_dir)
     d = load_split("valid", a.limit, a.seed, str(a.data_dir))
     ds = PairSet(d)
-    enc = builder(ds.q, ds.s, ds.ev, ds.m1)          # train_m2.py 평가(full)와 같은 입력, 패딩 전
-    ids = enc["input_ids"]
+    ids = build_ids(builder, ds.q, ds.s, ds.ev, ds.m1, "학습 토크나이저 입력")   # train_m2.py 평가(full)와 같은 입력, 패딩 전
+    worker_builder = M2InputBuilder(worker_tokenizer(out), max_len=max_len)          # 워커와 같은 토크나이저 · 같은 결과 폴더 파일
+    ids_w = build_ids(worker_builder, ds.q, ds.s, ds.ev, ds.m1, "워커 토크나이저 입력")
+    tok_check = compare_inputs(ids, ids_w)
+    log_tokenizer_check(tok_check)
     y = d["label"].to_numpy()
     aux = np.asarray(ds.aux)
     device = pick_device(a.device)
     lr_pt, le_pt = torch_logits(model, builder, ids, device)
     sess8 = ort_session(out / "model.onnx")
-    lr_8, le_8 = ort_logits(sess8, ids, "int8 (한 문장씩)")
+    lr_8, le_8 = ort_logits(sess8, ids_w, "int8 (워커처럼 한 문장씩)")
     pr_pt, pr_8 = softmax(lr_pt), softmax(lr_8)
     m_pt = {**sentence_scores(y, pr_pt), "evidence": evidence_scores(aux, softmax(le_pt))}
     m_8 = {**sentence_scores(y, pr_8), "evidence": evidence_scores(aux, softmax(le_8))}
@@ -346,7 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from search_evidence import EvidenceSearcher  # noqa: PLC0415  워커(worker/evidence.py)와 같은 검색
         searcher = EvidenceSearcher.load(index_dir)
         latency = {"index_version": searcher.meta.get("index_version", index_dir.name), "threads": a.threads,
-                   **answer_latency(ort_session(out / "model.onnx", a.threads), builder, searcher, d, a.latency_answers,
+                   **answer_latency(ort_session(out / "model.onnx", a.threads), worker_builder, searcher, d, a.latency_answers,
                                     a.k, a.seed)}
     else:
         log.info("5/6 속도 재기 건너뜀")
@@ -362,7 +449,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "labels": {"risk": dict(zip(RISK, RISK_API)), "risk_order": list(RISK_API),
                    "evidence": dict(zip(EVIDENCE, VERDICT_API)), "evidence_order": list(VERDICT_API)},
         "inputs": ["input_ids", "attention_mask"], "outputs": ["risk_logits", "evidence_logits"], "max_len": max_len,
-        "input_builder": {"code": "ai/training/m2/m2_evidence.py M2InputBuilder (토크나이저: 이 폴더, AutoTokenizer)",
+        "input_builder": {"code": "ai/training/m2/m2_evidence.py M2InputBuilder (토크나이저: 이 폴더 tokenizer.json. "
+                                  "학습 · 원래 모델은 transformers, 워커 · int8은 tokenizers 라이브러리, 같은지 tokenizer_check)",
                           "format": labels.get("input"), "m1_text": labels.get("m1_text"),
                           "max_sentence": builder.max_sentence, "max_evidence": builder.max_evidence,
                           "max_m1": builder.max_m1, "min_question": builder.min_question},
@@ -370,6 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "evidence_mix": data_meta.get("evidence_mix"),
                             "no_evidence_score": data_meta.get("no_evidence_score")},
         "m1_model": data_meta.get("m1_model"),
+        "tokenizer_check": tok_check,
         "thresholds": thr,
         "threshold_rule": f"검증 묶음 int8 확률. {' · '.join(RECALL_TYPES)}: 유형 재현율 {TARGET_RECALL}, "
                           f"{' · '.join(F1_TYPES)}: F1 최대 (내부 API 초안). flagged = 위험 4종 중 하나라도 기준값 이상",
@@ -398,6 +487,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.info("%s: int8 하락 Macro-F1 %+.4f, 위험 재현율 %+.4f (기준 %.2f)",
              "통과" if ok_drop else "기준 넘음", drop["macro_f1"], drop["risk_recall"], MAX_DROP)
     log.info("결과 폴더: %s (%.0f초)", out, meta["seconds"])
+    if not tok_check["same"]:
+        return EXIT_TOKENIZER
     if not ok_drop:
         return 3
     return 0 if ok_speed else 4

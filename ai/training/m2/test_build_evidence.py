@@ -2,6 +2,8 @@
 
     pytest ai/training/m2/test_build_evidence.py
 """
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -10,8 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from baselines import SparseBM25, simple_tokenize  # noqa: E402
-from build_evidence import (CV_DISEASES, EVIDENCE_RULES, LAW_EVIDENCE, assign_ids, chunk_rows, law_rows,  # noqa: E402
-                            mentions, split_to_fit, target_diseases, target_terms)
+from build_evidence import (CV_DISEASES, EVIDENCE_RULES, LAW_EVIDENCE, SOURCE_LAW, add_documents,  # noqa: E402
+                            assign_ids, chunk_rows, extra_source, id_block_for, law_rows, mentions, read_extra,
+                            split_to_fit, target_diseases, target_terms)
 from search_evidence import KNOWLEDGE_QUOTA, EvidenceSearcher, IndexLoadError  # noqa: E402
 
 
@@ -159,3 +162,87 @@ def test_quota_respects_min_ratio_and_checks_arguments():
         s.search(q, quota={"없는출처": 1})
     with pytest.raises(ValueError):
         s.search(q, k=1, quota={"의학지식": 1, "법정응급증상": 1})
+
+
+# ---------------------------------------------------------------- 관리자 문서 (재색인)
+def _jsonl(path: Path, rows: list) -> Path:
+    path.write_text("\n".join(r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def _para(doc: int, no: int, text: str, source_type: str = "진료지침", year=2025) -> dict:
+    return {"document_id": doc, "source_type": source_type, "source_name": "가상 진료지침", "source_year": year,
+            "paragraph_no": no, "text": text}
+
+
+def test_read_extra_sorts_dedupes_and_tidies(tmp_path):
+    path = _jsonl(tmp_path / "job-1.jsonl", [_para(7, 2, "둘째  문단\n입니다"), "", _para(7, 1, "첫 문단"),
+                                             _para(7, 1, "첫 문단"), _para(3, 1, "다른 문서", "기타", None)])
+    df = read_extra([path])
+    assert df[["document_id", "paragraph_no"]].values.tolist() == [[3, 1], [7, 1], [7, 2]]
+    assert df["text"].iat[2] == "둘째 문단 입니다"                     # 줄바꿈 · 겹친 띄어쓰기 정리
+    assert df["source_year"].tolist()[0] is pd.NA and extra_source(*df.iloc[1][["source_name", "source_year"]]) == "가상 진료지침 (2025)"
+    assert extra_source("가상 진료지침", 2025) == "가상 진료지침 (2025)"
+    assert extra_source("이름만", None) == "이름만" and extra_source("", pd.NA) == "관리자 등록 문서" and len(extra_source("가" * 300, 2025)) == 200
+
+
+@pytest.mark.parametrize("line, msg", [
+    ("{not json", "JSON이 아닙니다"),
+    (json.dumps({"document_id": 1, "text": "글"}), "칸이 없습니다"),
+    (json.dumps(_para(1, 1, "글", "블로그"), ensure_ascii=False), "출처 유형"),
+    (json.dumps(_para(1, 1, "   "), ensure_ascii=False), "비어 있습니다"),
+])
+def test_read_extra_stops_with_file_and_line(tmp_path, line, msg):
+    path = _jsonl(tmp_path / "job-2.jsonl", [_para(1, 1, "정상 문단"), line])
+    with pytest.raises(ValueError, match=rf"job-2\.jsonl:2: .*{msg}"):
+        read_extra([path])
+
+
+def test_id_block_follows_minor_version():
+    assert [id_block_for(v) for v in ("v1.0", "v1.1", "v1.3-smoke", "v2.9")] == [0, 1, 3, 9]
+    with pytest.raises(ValueError, match="--id_block"):
+        id_block_for("v1.10")
+
+
+def test_ids_in_block_fit_server_column():
+    df = pd.DataFrame({"doc_key": ["a", "a", "b"], "text": ["가", "나", "다"]})
+    ids = assign_ids(df, id_block=1)["evidence_id"].tolist()
+    assert ids == ["E-1000000", "E-1000001", "E-1000002"]
+    assert assign_ids(df)["evidence_id"].iat[0] == "E-0000000"         # 기본은 v1.0과 같은 칸
+    assert all(len(i) <= 12 and re.fullmatch(r"[A-Za-z0-9_-]{1,12}", i) for i in ids)   # EVIDENCE_DOC.EVIDENCE_ID
+    with pytest.raises(ValueError):
+        assign_ids(df, id_block=10)
+
+
+def test_add_documents_keeps_base_and_drops_weak_or_duplicate_chunks():
+    old = "아스피린 100mg은 뇌졸중 재발을 줄이므로 의사와 상의 없이 끊지 않는다고 안내한다."
+    base = pd.DataFrame({"source_type": ["의료진답변", "의학지식"], "source": ["가", "나"],
+                         "text": [old, "뇌졸중이 의심되면 바로 119에 전화한다는 안내 문장이다."],
+                         "doc_key": ["D-00000", "D-00001"], "n_tokens": [30, 20]})
+    extra = pd.DataFrame([_para(5, 1, "-"), _para(9, 1, "-", "법정응급증상")])
+    info = {"source_type": "진료지침", "source": "가상 진료지침 (2025)", "disease": None, "answer_key": None,
+            "group": "doc:5", "doc_key": "doc:5", "extra_doc": 5}
+    law = {**info, "source_type": SOURCE_LAW, "group": "doc:9", "doc_key": "doc:9", "extra_doc": 9}
+    texts = [old,                                                     # 기존 근거와 같은 글 → 중복
+             "가벼운 산책은 기분 전환에 좋다는 일반적인 이야기를 적은 문장이다.",   # 판정할 내용 없음
+             "와파린을 먹는 사람은 5mg 이상 바꿀 때 혈액 검사를 먼저 해야 한다."]
+    chunks = [{**info, "text": t, "n_chars": len(t)} for t in texts]
+    chunks.append({**law, "text": "숨쉬기가 갑자기 어려워지는 증상", "n_chars": 15})   # 법정 응급증상은 늘 남김
+    has_claim = lambda xs: [bool(re.search(r"mg|뇌졸중", x)) for x in xs]  # noqa: E731
+
+    df, docs = add_documents(base, extra, chunks, has_claim, threshold=0.9, seed=0)
+    assert df.iloc[:2]["text"].tolist() == base["text"].tolist()     # 기존 근거는 앞에 그대로
+    assert df.iloc[2:]["text"].tolist() == [texts[2], "숨쉬기가 갑자기 어려워지는 증상"]
+    assert df["n_tokens"].iloc[2:].isna().all() and "extra_doc" not in df   # 새 조각 토큰 수는 저장할 때 센다
+    by_doc = {d["document_id"]: d for d in docs}
+    assert by_doc[5] == {"document_id": 5, "source_type": "진료지침", "source": "가상 진료지침 (2025)",
+                       "paragraphs": 1, "chunks": 3, "dropped_no_criterion": 1, "dropped_duplicate": 1,
+                       "evidence": 1}
+    assert by_doc[9]["evidence"] == 1 and by_doc[9]["dropped_no_criterion"] == 0
+
+
+def test_add_documents_with_nothing_new():
+    base = pd.DataFrame({"source_type": ["의학지식"], "text": ["뇌졸중 안내"], "doc_key": ["D-00000"]})
+    df, docs = add_documents(base, pd.DataFrame([_para(1, 1, "-")]), [], lambda xs: [True] * len(xs))
+    assert df.equals(base) and docs[0]["chunks"] == 0 and docs[0]["evidence"] == 0
