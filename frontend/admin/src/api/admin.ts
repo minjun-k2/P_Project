@@ -1,6 +1,6 @@
 import { api, login as realLogin, logout as realLogout } from "./client";
 import { mockAdmin } from "./mock";
-import type { Deployment, JobDetail, ModelName, ModelVersion, NewJob, Session, TrainingJob, VersionDetail, WorkerStatus } from "./types";
+import type { Dashboard, Deployment, JobDetail, ModelName, ModelVersion, NewJob, Session, TrainingJob, VersionDetail, WorkerStatus } from "./types";
 
 // 화면이 부르는 함수 모음. VITE_USE_MOCK=1이면 백엔드 없이 가짜 데이터로 돈다(같은 함수·같은 모양)
 export interface AdminApi {
@@ -14,6 +14,7 @@ export interface AdminApi {
   getJob(jobId: number): Promise<JobDetail>;
   createJob(job: NewJob): Promise<TrainingJob>;
   listWorkers(): Promise<WorkerStatus[]>;
+  getDashboard(): Promise<Dashboard>;
 }
 
 const q = (o: Record<string, string | undefined>) => {
@@ -34,6 +35,7 @@ export const realAdmin: AdminApi = {
   getJob: (id) => api<JobDetail>("GET", `/api/admin/training-jobs/${id}`),
   createJob: async (job) => (await api<{ job: TrainingJob }>("POST", "/api/admin/training-jobs", job)).job,
   listWorkers: async () => (await api<{ items: WorkerStatus[] }>("GET", "/api/admin/workers")).items,
+  getDashboard: () => api<Dashboard>("GET", "/api/admin/dashboard"),
 };
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "1";

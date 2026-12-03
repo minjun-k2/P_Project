@@ -331,6 +331,109 @@ public class MlopsService {
         return out;
     }
 
+    // ================================================================ 운영 현황 (관리자 와이어프레임 A02)
+    /**
+     * 오늘 숫자 · 최근 7일 추이 · 모델별 운영 버전 · 워커 · 검수 대기 신고 · 경보.
+     * 등급(안전·주의·위험)은 쓰지 않으므로 '위험·주의 판정 비율' 대신 아래 비율을 쓴다(분모가 0이면 null).
+     *   alert_rate     M1 결과가 있는 검사 중 119 안내(alert)가 뜬 비율
+     *   flagged_rate   답변 검사가 끝난 것 중 위험 문장이 하나라도 있거나 결합 규칙에 걸린 비율
+     *   out_scope_rate 답변 검사가 끝난 것 중 '검사 범위 밖' 비율
+     *   failed_rate    검사 요청 중 FAILED(답변 없음·검사 실패) 비율
+     */
+    public Map<String, Object> dashboard() {
+        var today = now().toLocalDate();
+        var from = today.minusDays(6);
+        var byDay = new LinkedHashMap<String, Map<String, Object>>();
+        for (int i = 0; i < 7; i++) byDay.put(from.plusDays(i).toString(), null);
+        for (var r : jdbc.queryForList("""
+                SELECT DATE(r.REQUESTED_AT) AS D, COUNT(*) AS CHECKS,
+                    SUM(r.EMERGENCY_RESULT IS NOT NULL) AS TRIAGED,
+                    SUM(JSON_UNQUOTE(JSON_EXTRACT(r.EMERGENCY_RESULT,'$.alert'))='true') AS ALERTS,
+                    SUM(r.SCOPE IS NOT NULL) AS ANSWERED,
+                    SUM(r.SCOPE='OUT') AS OUT_SCOPE,
+                    SUM(r.SCOPE IS NOT NULL AND (r.COMBINED_FLAG=1 OR EXISTS(
+                        SELECT 1 FROM CHECK_SENTENCE s WHERE s.CHECK_ID=r.CHECK_ID AND s.FLAGGED=1))) AS FLAGGED,
+                    SUM(r.STATUS='FAILED') AS FAILED
+                FROM CHECK_REQUEST r WHERE r.REQUESTED_AT >= ? GROUP BY DATE(r.REQUESTED_AT)
+                """, from.atStartOfDay())) {
+            String d = r.get("D").toString();
+            if (!byDay.containsKey(d)) continue;
+            long checks = num(r.get("CHECKS")), triaged = num(r.get("TRIAGED")), answered = num(r.get("ANSWERED"));
+            var m = new LinkedHashMap<String, Object>();
+            m.put("checks", checks);
+            m.put("alert_rate", rate(num(r.get("ALERTS")), triaged));
+            m.put("flagged_rate", rate(num(r.get("FLAGGED")), answered));
+            m.put("out_scope_rate", rate(num(r.get("OUT_SCOPE")), answered));
+            m.put("failed_rate", rate(num(r.get("FAILED")), checks));
+            m.put("answered", answered);
+            byDay.put(d, m);
+        }
+        var trend = new ArrayList<Map<String, Object>>();
+        byDay.forEach((d, m) -> {
+            var row = new LinkedHashMap<String, Object>();
+            row.put("date", d);
+            if (m == null) {
+                row.put("checks", 0L); row.put("answered", 0L);
+                row.put("alert_rate", null); row.put("flagged_rate", null); row.put("out_scope_rate", null); row.put("failed_rate", null);
+            } else row.putAll(m);
+            trend.add(row);
+        });
+
+        var models = new ArrayList<Map<String, Object>>();
+        var alerts = new ArrayList<Map<String, Object>>();
+        for (String m : MODELS) {
+            var a = activeRow(m);
+            if (a == null) {
+                models.add(Map.of("model_name", m));
+                alerts.add(alert("NO_ACTIVE_" + m, m + " 운영 버전이 없습니다" + ("M1".equals(m)
+                        ? ". 119 안내는 응급 단어 규칙만으로 합니다" : ". 답변 검사 결과가 저장되지 않습니다(검사 대기)"), "/versions?model=" + m));
+                continue;
+            }
+            var v = new LinkedHashMap<>(version(a));
+            var dep = jdbc.queryForList("""
+                SELECT STATUS,REQUESTED_AT,RELOADED_AT FROM DEPLOYMENT WHERE MODEL_NAME=? AND TO_VERSION_ID=? AND STATUS<>'FAILED'
+                ORDER BY DEPLOYMENT_ID DESC LIMIT 1""", m, a.get("VERSION_ID"));
+            v.put("activated_at", dep.isEmpty() ? null : iso(dep.get(0).get("REQUESTED_AT")));
+            v.put("deploy_status", dep.isEmpty() ? null : dep.get(0).get("STATUS"));
+            if (!dep.isEmpty() && "REQUESTED".equals(dep.get(0).get("STATUS")))
+                alerts.add(alert("RELOAD_PENDING_" + m, m + " v" + a.get("VERSION_NO") + " 교체가 아직 워커에 반영되지 않았습니다", "/workers"));
+            models.add(v);
+        }
+
+        var workers = workers();
+        var count = new LinkedHashMap<String, Long>(Map.of("OK", 0L, "DELAYED", 0L, "DISCONNECTED", 0L));
+        for (var w : workers) count.merge((String) w.get("state"), 1L, Long::sum);
+        if (workers.isEmpty() || count.get("OK") == 0)
+            alerts.add(0, alert("NO_WORKER", "정상인 추론 워커가 없습니다. 119 안내는 응급 단어 규칙만으로 하고 답변 검사는 '검사 대기'로 남습니다", "/workers"));
+        for (var w : workers) {
+            var reload = (JsonNode) w.get("last_reload");
+            if (reload != null && reload.path("failed").size() > 0 && !"DISCONNECTED".equals(w.get("state")))
+                alerts.add(alert("RELOAD_FAILED_" + w.get("worker_id"), w.get("worker_id") + " 워커가 새 모델을 읽지 못해 예전 모델로 돌고 있습니다", "/workers"));
+        }
+        long reports = jdbc.queryForObject("""
+            SELECT COUNT(*) FROM REPORT p LEFT JOIN REPORT_REVIEW v ON v.REPORT_ID=p.REPORT_ID WHERE v.REPORT_ID IS NULL""", Long.class);
+        long queued = jdbc.queryForObject("SELECT COUNT(*) FROM TRAINING_JOB WHERE STATUS IN ('QUEUED','RUNNING')", Long.class);
+
+        var out = new LinkedHashMap<String, Object>();
+        out.put("today", trend.get(trend.size() - 1));
+        out.put("trend", trend);
+        out.put("models", models);
+        out.put("workers", count);
+        out.put("reports_pending", reports);
+        out.put("jobs_open", queued);
+        out.put("alerts", alerts);
+        out.put("generated_at", iso(now()));
+        return out;
+    }
+
+    private static Map<String, Object> alert(String code, String message, String link) {
+        return Map.of("code", code, "message", message, "link", link);
+    }
+
+    private static long num(Object v) { return v == null ? 0 : ((Number) v).longValue(); }
+
+    private static Double rate(long n, long d) { return d == 0 ? null : Math.round(10000.0 * n / d) / 10000.0; }
+
     private static Integer optInt(JsonNode b, String key, int max) {
         if (!b.hasNonNull(key)) return null;
         require(b.path(key).canConvertToInt() && b.path(key).intValue() >= 0 && b.path(key).intValue() <= max);

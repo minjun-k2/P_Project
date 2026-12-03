@@ -59,6 +59,14 @@ public class AdminMlopsController {
         return ApiResponse.ok("job", mlops.createJob(body, user.userId()));
     }
 
+    @GetMapping("/dashboard")
+    Map<String, Object> dashboard() {
+        var d = mlops.dashboard();
+        var out = ApiResponse.ok();
+        out.putAll(d);
+        return out;
+    }
+
     @GetMapping("/workers")
     Map<String, Object> workers() {
         return ApiResponse.ok("items", mlops.workers(), "thresholds", Map.of("ok_sec", MlopsService.OK_SEC, "down_sec", MlopsService.DOWN_SEC));
