@@ -12,5 +12,8 @@ scikit-learn==1.7.2
 kiwipiepy==0.25.1              # BM25 형태소 · 주장 판별 (색인과 같은 버전이어야 함: 다르면 색인 불러오기 704)
 kss==6.0.6                     # 문장 분리 (설계서 3.3)
 tqdm==4.70.1                   # 진행 막대
+# M2 근거 입력에서 M1 ONNX 폴더(--m1_dir)를 읽을 때 · M2 변환 결과 검증. 버전은 추론 워커(ai/inference/requirements.txt)와 같게
+onnxruntime==1.19.2
+tokenizers==0.22.2
 # 선택: 설치하면 mlruns/에 파라미터·지표가 기록된다
 # mlflow
