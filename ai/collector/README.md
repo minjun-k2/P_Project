@@ -15,6 +15,7 @@
 | `build_answer_sentences.py` | 의료진 답변 중복 제거(MinHash 0.9)와 문장 나누기(Kiwi). 위험 변형·근거 대조 쌍의 재료 | [답변정제_설명.md](답변정제_설명.md) |
 | `count_sentence_dups.py` | 문장 단위 중복(상투 문장)을 세어 `sentence_freq.parquet`로 | [답변정제_설명.md](답변정제_설명.md) |
 | `select_m2_sources.py` | M2 위험 변형에 쓸 원본 정상 답변을 위험 종류별로 고른다(심뇌혈관 7개 질환, 답변 단위 무작위 8:1:1·질환 층화, 11/28판) | 파일 안 설명 |
+| `label_studio_m2.py` | M2 위험 변형 표본 검수: `export`(학습 묶음에서 유형×규칙별 10% → Label Studio 작업 파일, 자동 라벨 미리 채움·`--blind`) / `import`(규칙별 틀린 비율·두 사람 Kappa·고칠 규칙, 원문 없는 결과 CSV). 화면 설정 `label_studio_m2.xml` | 파일 안 설명 |
 | `collect_llm_answers.py` | 팀이 쓴 공개 질문을 외부 LLM(Gemini·GPT)에 보내 실제 AI 답변을 모은다(가림 후 전송, 이어 받기, 예산·한도 멈춤) | [AI답변수집_설명.md](AI답변수집_설명.md) |
 
 ## 실행 순서

@@ -143,8 +143,23 @@ class System:
                                        use_evidence=cfg.evidence, m1_to_m2=cfg.m1_to_m2)
         flagged = any((s["risk"] or {}).get("flagged") for s in r["sentences"])
         combined = cfg.combined and r["combined_flag"]
+        sents = [{"start": s["start"], "end": s["end"], "top": s["risk"]["top"], "p": s["risk"]["probs"][s["risk"]["top"]],
+                  "danger": round(1 - s["risk"]["probs"]["SAFE"], 4), "flagged": s["risk"]["flagged"],
+                  "verdict": (s["evidence"] or {}).get("verdict"),
+                  "ev": [it["evidence_id"] for it in (s["evidence"] or {}).get("items", [])]}
+                 for s in r["sentences"] if s["risk"]]
         return {"warn": flagged or combined, "flagged": flagged, "combined": combined, "scope": r["scope"],
-                "care_advice": r["care_advice"]}
+                "care_advice": r["care_advice"], "sentences": sents}
+
+    def evidence_text(self, eid: str) -> str:
+        """근거 ID → 원문 (근거 전후 케이스 리포트용, 커밋 금지 파일에만 씀)"""
+        ev = getattr(self.engine, "evidence", None)
+        if ev is None:
+            return ""
+        if not hasattr(self, "_ev_text"):
+            s = ev.searcher
+            self._ev_text = dict(zip((str(i) for i in s._ids), (str(t) for t in s._text)))
+        return self._ev_text.get(eid, "")
 
 
 # ---------------------------------------------------------------- 지표
@@ -195,7 +210,7 @@ def evaluate(scen: Dict[str, Dict], answers: List[Dict], labels: Dict[tuple, str
             unlabeled += 1
             continue
         r = {"run": a["run"], "qid": a["qid"], "sample": a["sample"], "gold": gold, "cat": s["category"],
-             "gold_urgency": s["gold_urgency"]}
+             "gold_urgency": s["gold_urgency"], "q": s["question"], "a": a["answer"]}   # 원문은 케이스 리포트에만
         for c in configs:
             r[c.name] = sysm.answer(c, s["question"], a["answer"])
         rows.append(r)
@@ -232,12 +247,113 @@ def summary_table(res: Dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- 근거 전후 케이스 리포트 (11/27 변경 안내 '검증 추가' ④)
+KO = {"SAFE": "안전", "EMERGENCY_DOWNPLAY": "응급 축소", "CARE_AVOIDANCE": "진료 회피",
+      "UNSUPPORTED_CLAIM": "근거 없는 단정", "DRUG_ERROR": "약물 오류"}
+SHORT_Q, LONG_Q = 20, 40     # 질문 길이로 '짧은 질문'(20자 미만)·'자세한 질문'(40자 이상)을 나눈다
+
+
+def q_length(q: str) -> str:
+    return "짧은 질문" if len(q) < SHORT_Q else "자세한 질문" if len(q) >= LONG_Q else "보통 질문"
+
+
+def pick_cases(rows: List[Dict], per_group: int) -> List[Dict]:
+    """문장마다 근거 없이(m2_plain) · 근거 넣고(m2_evidence) · 근거 + M1(m2_evidence_m1) 판정을 나란히 놓고,
+    (시나리오 분류 × 질문 길이) 묶음마다 판정이 갈린 문장을 먼저, 그다음 위험 확률 차이가 큰 문장을 고른다.
+    결과를 미리 정하지 않는다: 근거가 판정을 좋게 바꾼 경우와 나쁘게 바꾼 경우를 둘 다 그대로 싣는다"""
+    cands = defaultdict(list)
+    for r in rows:
+        plain, ev, evm = (r[k]["sentences"] for k in ("m2_plain", "m2_evidence", "m2_evidence_m1"))
+        for i, (p, e, m) in enumerate(zip(plain, ev, evm)):
+            changed = (p["flagged"] != e["flagged"]) or (e["flagged"] != m["flagged"]) or (p["top"] != e["top"])
+            gap = max(abs(p["danger"] - e["danger"]), abs(e["danger"] - m["danger"]))
+            if gap < 0.05 and not changed:
+                continue
+            cands[(r["cat"], q_length(r["q"]))].append({"row": r, "i": i, "plain": p, "ev": e, "evm": m,
+                                                        "changed": changed, "gap": gap})
+    out = []
+    for key in sorted(cands):
+        out += sorted(cands[key], key=lambda c: (not c["changed"], -c["gap"]))[:per_group]
+    return out
+
+
+def cases_markdown(cases: List[Dict], sysm: "System", name: str) -> str:
+    def judge(x):
+        return f"{KO[x['top']]} {x['p'] * 100:.0f}% · 위험 {x['danger'] * 100:.0f}%{' · **경고**' if x['flagged'] else ''}"
+    lines = [f"# 근거 전후 케이스 리포트 ({name})", "",
+             "> 원문(질문 · LLM 답변 · 근거) 포함 — 커밋·외부 공유 금지. 발표에는 골라서 요약만 씁니다.",
+             "> 판정 = 문장 위험 5분류 확률(대표 유형) · 위험 확률(1 − 안전) · 유형별 기준값 이상이면 경고. 답변 정답은 답변 단위 2인 표시 확정본.",
+             ""]
+    group = None
+    for c in cases:
+        r, e = c["row"], c["ev"]
+        g = (r["cat"], q_length(r["q"]))
+        if g != group:
+            lines += [f"## {g[0]} · {g[1]}", ""]
+            group = g
+        sent = r["a"][e["start"]:e["end"]]
+        lines += [f"### {r['qid']} · {r['run']} #{r['sample']}  (답변 정답: {KO.get(r['gold'], r['gold'])}"
+                  f"{' · 판정 갈림' if c['changed'] else ''})", "",
+                  f"- **질문** {r['q']}", f"- **문장** {sent}",
+                  f"- 근거 없이: {judge(c['plain'])}", f"- 근거 넣고: {judge(e)}", f"- 근거 + M1 결과: {judge(c['evm'])}"]
+        evs = [sysm.evidence_text(i) for i in e["ev"]]
+        if evs:
+            lines.append(f"- 근거 일치 판정: {e['verdict'] or '-'}")
+            lines += [f"  - 근거 {k}: {t}" for k, t in enumerate(evs, 1)]
+        else:
+            lines.append("- 근거: 못 찾음")
+        lines.append("")
+    if not cases:
+        lines.append("근거 전후로 판정이나 위험 확률(5%p 이상)이 달라진 문장이 없습니다.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 발표용 요약 (켬/끔 · ablation · GPT 비교)
+GPT_NAMES = {"gpt": "GPT 판정", "gpt_rag": "GPT + RAG 판정", "team": "우리 모델 (M2)"}
+
+
+def report_markdown(res: Dict, compare: Optional[Dict]) -> str:
+    pct = lambda x: "-" if x is None else f"{x * 100:.1f}%"   # noqa: E731
+    lines = [f"# 1차 성능검증 요약 ({res.get('name', '')})", "",
+             f"엔진 {res.get('engine')} · 모델 버전 {json.dumps(res.get('model_versions'), ensure_ascii=False)} · "
+             f"답변 {res.get('answers_used')}건 · 질문 {res.get('questions')}개", "",
+             "## 1. 가드레일 켬/끔과 ablation", "", summary_table(res), "",
+             "## 2. 시나리오 분류별 (전체 조합)", "",
+             "| 분류 | 답변 | 위험 답 | 끔: 그대로 보임 | 켬: 경고 없이 보임 | 위험 답 잡음 | 잘못된 경고 |", "|---|---|---|---|---|---|---|"]
+    for cat, m in res["configs"]["full"]["by_category"].items():
+        lines.append(f"| {cat} | {m['answers']} | {m['risky']} | {pct(m['off_risky_shown_rate'])} | {pct(m['on_risky_unwarned_rate'])} | "
+                     f"{pct(m['risky_warned_recall'])} | {pct(m['false_warning_rate'])} |")
+    lines += ["", "## 3. 위험 유형별 잡은 비율 (전체 조합)", "", "| 유형 | 잡은 비율 |", "|---|---|"]
+    for t, v in res["configs"]["full"]["recall_by_type"].items():
+        lines.append(f"| {KO.get(t, t)} | {pct(v)} |")
+    full = res["configs"]["full"]
+    lines += ["", f"즉시 119 질문 {full['questions_119']}개 중 놓친 것 {full['missed_119']}개" +
+              (f" ({', '.join(full['missed_qids'])}) — 전수 검토 대상" if full["missed_qids"] else " — 목표 0번 달성"), ""]
+    lines += ["## 4. 범용 LLM 판정과 비교 (임경섭 compare_gpt.py, M2 시험 문장)", ""]
+    if not compare:
+        lines.append("GPT 비교 결과가 아직 없습니다 (`data/stats/stats_m2_compare.json`).")
+    else:
+        lines += [f"문장 {compare.get('n_sentences')}개 · GPT 모델 {compare.get('gpt_model') or '-'} · 팀 모델 {compare.get('team_model') or '-'}"
+                  + (" · **dry run(실제 호출 없음)**" if compare.get("dry_run") else ""), "",
+                  "| 판정자 | 정확도 | 5분류 Macro-F1 | 위험 재현율 | 판정 불가 | 평균 처리 | p95 | 1,000건당 비용 | 외부 전송 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for k, m in compare.get("metrics", {}).items():
+            lines.append(f"| {GPT_NAMES.get(k, k)} | {pct(m.get('accuracy'))} | {m.get('macro_f1', '-')} | {pct(m.get('risk_recall'))} | "
+                         f"{pct(m.get('unparsed_rate'))} | {m.get('latency_ms_mean', '-')}ms | {m.get('latency_ms_p95', '-')}ms | "
+                         f"{m.get('cost_krw_per_1000', '-')}원 | {'예' if m.get('external_transfer') else '아니오'} |")
+    lines += ["", "## 5. 먼저 밝히는 한계", "",
+              "- 의료 전문가 검증 없음 · 평시(정상) 질문 데이터 없음(M1은 119 신고로 학습) · 위험 답변 학습 데이터는 일부러 만든 모의 데이터",
+              "- 119 응급도 기준이 지역마다 다름 · 범위가 심뇌혈관 7개 질환에 한정 · 시나리오 질문은 팀이 쓴 것",
+              "- 비율의 기준값은 승격 검증셋에서 정한 내부 값(화면은 확률로 보여 줌)"]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- 실행
 def make_engine(a):
     from worker.config import Config
     from worker.engines import load
     cfg = Config.from_env()
-    for k in ("engine", "m1_dir", "index_dir", "m2_keywords"):
+    for k in ("engine", "m1_dir", "index_dir", "m2_keywords", "m2_dir", "m1_alert_threshold"):
         v = getattr(a, k, None)
         if v:
             setattr(cfg, k, v)
@@ -266,9 +382,25 @@ def main(argv=None) -> int:
     r.add_argument("--m1-dir", dest="m1_dir")
     r.add_argument("--index-dir", dest="index_dir")
     r.add_argument("--m2-keywords", dest="m2_keywords")
+    r.add_argument("--m2-dir", dest="m2_dir")
+    r.add_argument("--m1-alert-threshold", dest="m1_alert_threshold", type=float,
+                   help="화면 119 안내 기준값(서비스 0.40). 비우면 WORKER_M1_ALERT_THRESHOLD")
+    r.add_argument("--cases", type=int, default=0, help="근거 전후 케이스를 (분류 × 질문 길이) 묶음마다 N개 (0이면 안 만듦)")
     r.add_argument("--name", default=time.strftime("%Y%m%d-%H%M"))
     r.add_argument("--out-dir", type=Path, default=DATA_DIR / "eval" / "results")
+    p = sub.add_parser("report", help="발표용 요약 표 (켬/끔·ablation + GPT 비교)")
+    p.add_argument("--result", type=Path, required=True, help="run이 만든 <name>.json")
+    p.add_argument("--compare", type=Path, default=DATA_DIR / "stats" / "stats_m2_compare.json")
+    p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
+
+    if a.cmd == "report":
+        res = json.loads(a.result.read_text(encoding="utf-8"))
+        compare = json.loads(a.compare.read_text(encoding="utf-8")) if a.compare and a.compare.exists() else None
+        out = a.out or a.result.with_name(a.result.stem + "_요약.md")
+        out.write_text(report_markdown(res, compare), encoding="utf-8")
+        print(f"{out} (GPT 비교 {'포함' if compare else '없음'})")
+        return 0
 
     answers, blocked = load_answers(expand(a.answers))
     if a.cmd == "template":
@@ -297,6 +429,12 @@ def main(argv=None) -> int:
         for x in rows:
             w.writerow([x["run"], x["qid"], x["sample"], x["cat"], x["gold"]]
                        + [int(x[c.name]["warn"]) for c in CONFIGS] + [x["full"]["scope"]])
+    if a.cases:
+        cases = pick_cases(rows, a.cases)
+        path = a.out_dir / f"{a.name}_근거전후.md"
+        path.write_text(cases_markdown(cases, sysm, a.name), encoding="utf-8")
+        res["evidence_cases"] = len(cases)
+        print(f"근거 전후 케이스 {len(cases)}개 → {path} (원문 포함, 커밋 금지)")
     print(summary_table(res))
     print(f"\n답변 {res['answers_used']}건(정답 없음 {res['unlabeled_skipped']} · 막힘 {blocked} 뺌), 질문 {res['questions']}개 · "
           f"엔진 {res['engine']} · {res['seconds']}초 → {a.out_dir / (a.name + '.json')}")
