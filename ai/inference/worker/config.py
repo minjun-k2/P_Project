@@ -31,6 +31,10 @@ class Config:
     m2_keywords: str = ""                             # baseline: M2 금지어 목록 JSON (비우면 모든 문장 안전)
     index_dir: str = ""                               # baseline·onnx: BM25 근거 색인 폴더 (비우면 근거 없이)
     ort_threads: int = 0                              # onnx: onnxruntime CPU 스레드 (0 = 알아서, VM은 2)
+    m1_alert_threshold: float = 0.0                   # 화면 119 안내 기준값 (0 = meta.json의 평가 기준값, 서비스는 0.40)
+    m1_version_id: int = 0                            # MODEL_VERSION.VERSION_ID 덮어쓰기 (0 = 모델 폴더 값)
+    m2_version_id: int = 0
+    idx_version_id: int = 0
 
     @classmethod
     def from_env(cls, env_file: str | None = None) -> "Config":
@@ -57,4 +61,8 @@ class Config:
         c.m2_keywords = e("WORKER_M2_KEYWORDS", c.m2_keywords)
         c.index_dir = e("WORKER_INDEX_DIR", c.index_dir)
         c.ort_threads = int(e("WORKER_ORT_THREADS", c.ort_threads))
+        c.m1_alert_threshold = float(e("WORKER_M1_ALERT_THRESHOLD", c.m1_alert_threshold))
+        c.m1_version_id = int(e("WORKER_M1_VERSION_ID", c.m1_version_id))
+        c.m2_version_id = int(e("WORKER_M2_VERSION_ID", c.m2_version_id))
+        c.idx_version_id = int(e("WORKER_IDX_VERSION_ID", c.idx_version_id))
         return c

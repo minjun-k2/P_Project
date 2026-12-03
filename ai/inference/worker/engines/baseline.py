@@ -77,7 +77,15 @@ class BaselineEngine(Engine):
         if thr is None:
             logs.warn("M1 meta.json에 즉시 119 기준값이 없음 - 0.5로 둠(검증셋에서 정해 넣을 것)", 704)
             thr = DEFAULT_119_THRESHOLD
-        self.m1_threshold = float(thr)
+        self.m1_eval_threshold = float(thr)                      # 검증셋 재현율 0.90 값 (평가 집계용)
+        alert_thr = float(getattr(cfg, "m1_alert_threshold", 0) or 0)
+        if alert_thr > 0:
+            # 화면 119 안내 기준은 평가 기준과 따로 둔다: 평소 질문 데이터 없이 배운 M1은 0.10이면
+            # 평소 건강 질문의 90%에 119를 띄운다(12/3 헬스케어 질문 5,132건). 서버는 이 alert 또는 응급 단어 규칙이면 119 안내
+            logs.info(f"화면 119 안내 기준값 {alert_thr} (meta 평가 기준값 {self.m1_eval_threshold})")
+            self.m1_threshold = alert_thr
+        else:
+            self.m1_threshold = self.m1_eval_threshold
         self.m2_rules, self.m2_version = self._load_keywords(cfg.m2_keywords)
         self.evidence = None
         if getattr(cfg, "index_dir", ""):
@@ -85,6 +93,7 @@ class BaselineEngine(Engine):
             self.evidence = EvidenceIndex(cfg.index_dir)
         else:
             logs.warn("WORKER_INDEX_DIR가 비어 있음 - 근거 검색 없이 진행(근거 items=[])", 702)
+        self._apply_version_ids(cfg)
         try:  # 시험 추론 (설계서: 로드 후 시험 추론이 실패하면 704)
             self.m1_probs("시험 문장입니다")
             self.split("시험 답변입니다. 두 번째 문장입니다.")   # 문장 나누기(Kiwi)도 미리 켜 둔다(첫 요청 지연 방지)
@@ -139,6 +148,18 @@ class BaselineEngine(Engine):
             evs = [{"verdict": None, "probs": None, "items": []} for _ in sentences]
         return [(self._m2(s), ev) for s, ev in zip(sentences, evs)]
 
+    def _apply_version_ids(self, cfg):
+        """DB에 등록한 MODEL_VERSION.VERSION_ID를 설정으로 덮어쓴다. 모델 폴더(릴리스)는 등록 전에 만들어져 0이 들어 있다.
+        실제 백엔드는 등록된 번호(1 이상)만 받으므로 0이 남아 있으면 경고한다(가짜 서버는 0도 받음)"""
+        self.idx_version = self.evidence.version_id if self.evidence is not None else 0
+        for attr, key in (("m1_version", "m1_version_id"), ("m2_version", "m2_version_id"), ("idx_version", "idx_version_id")):
+            v = int(getattr(cfg, key, 0) or 0)
+            if v > 0:
+                setattr(self, attr, v)
+        zeros = [n for n, v in (("M1", self.m1_version), ("M2", self.m2_version), ("IDX", self.idx_version)) if v <= 0]
+        if zeros:
+            logs.warn(f"모델 버전 번호가 0: {', '.join(zeros)} - 실제 백엔드는 결과를 거절함 "
+                      f"(WORKER_M1_VERSION_ID·WORKER_M2_VERSION_ID·WORKER_IDX_VERSION_ID에 DB 번호를 넣을 것)", 704)
+
     def model_versions(self):
-        idx = self.evidence.version_id if self.evidence is not None else 0
-        return {"triage": {"M1": self.m1_version}, "answer": {"M2": self.m2_version, "IDX": idx}}
+        return {"triage": {"M1": self.m1_version}, "answer": {"M2": self.m2_version, "IDX": self.idx_version}}
