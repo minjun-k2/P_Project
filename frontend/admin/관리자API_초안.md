@@ -111,6 +111,28 @@
 
 학습 실행은 지금은 담당자가 Colab에서 한다(학과 서버가 생기면 학습 워커가 대기 작업을 가져감). 진행 보고·결과 버전 등록은 학습 쪽 내부 API(`/internal/training-jobs/...`, 학습용 내부 키)로 따로 정한다.
 
+## 2-4. 운영 현황 — `GET /api/admin/dashboard` (12/3 추가, 와이어프레임 A02)
+
+```json
+{"result_code":200,"result_msg":"OK",
+ "today":{"date":"2026-12-03","checks":28,"answered":27,"alert_rate":0.2857,"flagged_rate":0.1111,"out_scope_rate":0.4074,"failed_rate":0.0357},
+ "trend":[...최근 7일, 오래된 날부터, today와 같은 모양...],
+ "models":[{"model_name":"M1","version_id":1,"version_no":1,"metrics":{...},"activated_at":"…","deploy_status":"RELOADED"},{"model_name":"M2"}],
+ "workers":{"OK":1,"DELAYED":0,"DISCONNECTED":0},"reports_pending":0,"jobs_open":1,
+ "alerts":[{"code":"NO_ACTIVE_M2","message":"M2 운영 버전이 없습니다…","link":"/versions?model=M2"}],"generated_at":"…"}
+```
+
+- 등급(안전·주의·위험)을 쓰지 않으므로 '위험·주의 판정 비율' 대신 비율 넷(분모가 0이면 null):
+  `alert_rate` M1 결과가 있는 검사 중 119 안내 · `flagged_rate` 답변 검사가 끝난 것 중 위험 문장·결합 경고가 있는 답변 ·
+  `out_scope_rate` 검사 범위 밖 · `failed_rate` 검사 요청 중 실패(답변 없음 등)
+- 경보: 정상 워커 없음, 운영 버전 없음(모델별), 교체가 워커에 아직 반영 안 됨, 워커 재로드 실패. 지표 기준을 넘으면 재학습 자동 등록은 확장 1
+- 검수 대기 신고 = `REPORT` 중 `REPORT_REVIEW`가 없는 것
+
+## 2-5. 워커 상태 — `GET /api/admin/workers` (12/3 추가, 와이어프레임 A14)
+
+`{"items":[{"worker_id","host","state":"OK|DELAYED|DISCONNECTED","seconds_ago","last_heartbeat_at","versions":{"M1":{"version_id","version_no","status"}},"mem_used_mb","tasks_per_min","last_reload"}],"thresholds":{"ok_sec":45,"down_sec":120}}`.
+워커가 15초마다 `POST /internal/mlops/heartbeat`로 신호를 보낸다(`ai/mlops/README.md`).
+
 ## 3. 정할 것 (이형진 확인)
 
 - [ ] 경로·필드 이름이 위와 같아도 되는지

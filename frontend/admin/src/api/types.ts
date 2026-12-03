@@ -97,6 +97,28 @@ export interface WorkerStatus {
   last_reload: { at: string; failed: { model: ModelName; version_id: number; error_code: string }[] } | null;
 }
 
+/** 운영 현황 하루치. 비율은 0~1, 분모가 0이면 null */
+export interface DayStat {
+  date: string; // YYYY-MM-DD
+  checks: number;
+  answered: number;
+  alert_rate: number | null;     // 119 안내가 뜬 비율 (M1 결과가 있는 검사 중)
+  flagged_rate: number | null;   // 위험 문장 표시·결합 경고가 있는 답변 비율 (답변 검사가 끝난 것 중)
+  out_scope_rate: number | null; // 검사 범위 밖 비율
+  failed_rate: number | null;    // 검사 실패·답변 없음 비율
+}
+
+export interface Dashboard {
+  today: DayStat;
+  trend: DayStat[]; // 최근 7일, 오래된 날부터
+  models: (Partial<ModelVersion> & { model_name: ModelName; activated_at?: string | null; deploy_status?: string | null })[];
+  workers: Record<WorkerState, number>;
+  reports_pending: number;
+  jobs_open: number;
+  alerts: { code: string; message: string; link: string }[];
+  generated_at: string;
+}
+
 export interface Session {
   access_token: string;
   refresh_token: string;

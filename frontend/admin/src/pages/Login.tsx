@@ -13,7 +13,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
 
-  if (session) return <Navigate to={loc.state?.from ?? "/versions"} replace />;
+  if (session) return <Navigate to={loc.state?.from ?? "/dashboard"} replace />;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
