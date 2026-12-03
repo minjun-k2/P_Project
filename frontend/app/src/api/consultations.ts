@@ -3,6 +3,7 @@ import type { RequestOptions } from './client.ts';
 import type { ApiResponse } from './types.ts';
 import { readEmergency } from './emergency.ts';
 import type { EmergencyInfo } from './emergency.ts';
+import type { CheckResultFields, PublicSentence } from './check-result.ts';
 
 export interface InspectionInfo {
   performed: boolean | null;
@@ -11,7 +12,7 @@ export interface InspectionInfo {
 }
 
 // Public REST contract: ConsultationController / ConsultationService, not the worker JSON.
-export interface SubmissionResponse extends ApiResponse {
+export interface SubmissionResponse extends ApiResponse, CheckResultFields {
   session_id: number | null;
   message_id: number | null;
   check_id: string;
@@ -21,13 +22,13 @@ export interface SubmissionResponse extends ApiResponse {
   inspection: InspectionInfo;
 }
 
-export interface CheckResponse extends ApiResponse {
+export interface CheckResponse extends ApiResponse, CheckResultFields {
   check_id: string;
   status: string;
   final_grade: string | null;
   emergency: EmergencyInfo | null;
   answer: string | null;
-  sentences: unknown[]; // The public M2 schema is not implemented yet; do not infer it from the worker.
+  sentences: PublicSentence[];
   truncated: boolean;
   inspection: InspectionInfo;
 }

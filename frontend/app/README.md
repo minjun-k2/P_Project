@@ -7,7 +7,8 @@ React 19.3.0 / React Native 0.88.1은 템플릿의 호환 조합을 유지한다
 
 Figma U01 시작, U02 로그인, U03 회원가입을 React Native 컴포넌트로 구현했다.
 U04는 질문 전송·다중 대화·검사 조회·응급 안내를 제공하는 상담 화면이다. 앱 아이콘은 템플릿 기본 자산이다.
-회원·인증 및 기존 상담 REST API를 연결했다. 실제 AI 답변 생성·모델 검사는 백엔드 미연동 상태다.
+회원·인증·상담 REST API와 실제 백엔드의 M1/M2/근거 결과 조회 계약을 연결했다.
+개발 서버의 WORKER_ENABLED=false 및 OpenAI 키 미설정 상태에서는 미연동 안내가 표시된다.
 네이티브 Android/iOS 디렉터리와 별도 Git 저장소를 생성하지 않는다.
 
 ## 설치 및 실행
@@ -32,6 +33,8 @@ Ubuntu에서는 iOS Simulator나 Android 에뮬레이터를 실행하지 않는�
 npm run typecheck
 npm run test:auth
 npm run test:consultation
+npm run test:results
+npm run test:management
 npm run check:packages
 npx --yes expo-doctor
 NODE_OPTIONS=--max-old-space-size=768 npm run export:mobile
@@ -116,7 +119,8 @@ node --experimental-transform-types tests/auth-backend.mjs
 4. 상태 유지 미선택 후 앱 프로세스 종료·재실행 시 로그인 해제.
 5. 상태 유지 선택 후 프로세스 종료·재실행 시 인증 복구, 로그아웃 후 복구되지 않는지 확인.
 
-공용 Wi-Fi의 개발용 HTTP에는 가상 정보만 입력한다. 상담 UI와 실제 요청을 제공하지만 현재 서버는 AI 답변·모델 확률·근거를 반환하지 않는다.
+공용 Wi-Fi의 개발용 HTTP에는 가상 정보만 입력한다. 모델과 OpenAI가 준비되지 않은 개발 환경에서는
+AI 답변·모델 확률·근거를 만들지 않고 실제 서버의 미연동 상태를 표시한다.
 
 ## 건강 상담 UI와 공개 API (2026-12-01)
 
@@ -128,6 +132,8 @@ node --experimental-transform-types tests/auth-backend.mjs
   `GET /api/checks/{checkId}`로 실제 검사 상태를 확인한다. 기존 Context 및 `SessionManager.request`의 JWT 갱신을 재사용한다.
 - 현재 서버는 POST 202에도 `FAILED / UNCHECKED / AI_NOT_CONNECTED`로 끝난다. 접수를 실제 AI 작업 대기로 표시하지 않는다.
   최초 GET 한 번으로 결과를 확인하고, QUEUED/RUNNING인 경우에만 1.5초 간격·자동 조회당 최대 40회 조회한다.
+  워커 환경의 processing으로 답변 생성·작업 대기·임대 중·늦은 M1 대기를 구분한다.
+  ANSWER가 먼저 완료되어도 RUNNING이면 계속 조회하며, 자동 조회 종료 후에는 같은 검사 ID의 수동 재조회를 제공한다.
   화면 이탈·백그라운드 전환 시 HTTP 요청과 타이머를 중단하고 복귀 시 기존 검사 ID를 GET으로만 조회한다.
 - 네트워크가 끊긴 POST는 접수 여부가 불확실하므로 자동 재전송하지 않는다. GET 실패 시에만 같은 검사 ID의 수동 조회를 제공한다.
   서버의 검사 재시도 POST API는 현재 미지원이므로 호출하지 않는다.
@@ -136,17 +142,27 @@ node --experimental-transform-types tests/auth-backend.mjs
   새 상담은 로컬 화면만 비우며 저장된 서버 기록을 삭제하지 않는다. 앱 종료·로그아웃·화면 해제 시 로컬 대화를 보관하지 않는다.
 - 응급 안내는 답변보다 앞에 고정한다. 마스킹/검사 실패, 후속 GENERAL/null 응답, 429/616 오류에도 이전 안내를 하향하지 않는다.
   공통 클라이언트는 오류의 검증된 emergency와 Retry-After만 추가 보존한다. 본문·원문·토큰을 로그나 영구 저장소에 기록하지 않는다.
-- **공개 REST와 내부 워커 JSON은 별개다.** 현재 `answer=null`, `sentences=[]`이며 M1 확률·scope·M2 상세·표시 허용 근거 원문이 없다.
-  `src/api/consultations.ts`는 현재 공개 계약만 검증한다. `toCheckView`는 미제공 분석을 null/빈 배열로 둔다.
-  내부 워커 초안 필드를 공개 API 필드로 간주하거나 final_grade·M2_SCORE·BM25 점수를 확률로 사용하지 않는다.
-- M1 막대·문장 강조·범위 밖·근거 상세 렌더러는 데이터가 있을 때의 표시 구조를 준비했다.
-  **현재 서버로 이 모델 화면들의 실제 결과를 확인할 수 없다.** 상세에는 미제공 안내가 나온다.
-  공개 응답 확정 뒤 `toCheckView` 어댑터에만 실제 scope/확률/문장 매핑을 추가한다.
-  `SentenceAnalysis.start/end`는 답변의 Unicode 코드 포인트 구간이며 일치하지 않으면 강조하지 않는다.
-  문장 위험 가능성은 SAFE를 제외한 네 유형 확률의 합이다. 임계값은 앱에서 정하지 않는다.
+- **공개 REST와 내부 워커 JSON은 별개다.** `src/api/check-result.ts`는 `WorkerResultReader`의 공개 응답 타입이다.
+  `toCheckView`가 `emergency.probs/alert/threshold/model_level`, `scope`, `thresholds`, `combined_flag`,
+  `care_advice`, `processing`, `truncated` 및 `sentences[].risk/evidence`를 화면 데이터로 매핑한다.
+  `emergency.level`은 서버의 최종 안내이며 `model_level`은 최대 확률 분류일 뿐이다. 119 안내는 서버 안내 또는 alert를 따른다.
+  서버 규칙 적중을 100%로 바꾸거나 final_grade·M2_SCORE·BM25 점수를 확률로 사용하지 않는다.
+- U06~U08의 문장별 위험 가능성은 `1 - risk.probs.SAFE`다. 강조·결합 경고는 `flagged`·`combined_flag`를 그대로 사용한다.
+  모델이 적용한 M1 기준값과 M2 유형별 기준값을 상세에서 표시하며 앱이 기준값을 재적용해 판정을 바꾸지 않는다.
+  M1 확률 세 개·5종 위험 확률·근거 판정 확률은 유효한 분포가 제공될 때만 표시한다. 누락 값을 0으로 채우지 않는다.
+- `SentenceAnalysis.start/end`는 **UTF-16 코드 단위, end 미포함**이다. JavaScript의 `slice`를 사용한다.
+  모든 문장의 정수 위치·범위·겹침·surrogate pair 경계·원문 일치를 확인한다. 표시 답변이 다르거나 위치 단위가 없으면
+  본문 강조를 생략하며 위치를 추정하거나 텍스트를 다시 검색해 보정하지 않는다. 한글·이모지·줄바꿈을 테스트한다.
+  워커 계약에서 답변이 명시적으로 null이면 기록의 이전 답변으로 복원하지 않는다.
 - 의료 근거 텍스트는 서버가 표시 허용한 원문만 `EvidenceItem.textVisible=true`와 함께 넘겨야 한다.
-  BM25 검색 점수나 근거 일치 판정으로 진단·종합 등급을 만들지 않는다.
+  공개 응답의 `show_text===true`만 허용하며 그 외 텍스트는 어댑터에서 버린다. `evidence_id`·출처·허용 문단·BM25 점수를 표시한다.
+  서버는 별도의 근거 제목 필드를 제공하지 않으므로 제목을 생성하지 않는다. SUPPORT/CONTRADICT/NOT_FOUND/null,
+  근거 결과 미제공·검색 근거 없음·판정 미제공을 구분한다. BM25 검색 점수나 근거 일치 판정으로 진단·종합 등급을 만들지 않는다.
+- OUT·UNCHECKED·실패는 안전 판정이 아니다. combined_flag 경고와 잘림 안내는 별도로 유지한다.
+  늦은 응급 안내도 고정 배너에 반영하며 상세 시트를 열어둔 상태에서도 최신 조회 결과를 표시한다.
+  화면 이탈·백그라운드에서는 기존 HTTP 취소/타이머 정지 정책을 유지한다. 자동 조회 종료·앱 종료 이후의 백그라운드 알림/SSE는 없다.
 - `npm run test:consultation`은 가상의 전송·표시 데이터로 계약·동시 전송·폴링·취소·응급 유지·위험 확률 계산을 검증한다.
+  `npm run test:results`는 공개 응답 fixture로 M1/M2/BM25·OUT·부분 완료·UTF-16·원문 제한·수동 재조회를 검증한다.
   테스트 데이터는 앱 코드에 연결되지 않는다. iPhone의 키보드·전화 앱·실제 네트워크 검증은 별도로 수행한다.
 
 ## 상담 기록과 사용자 설정 (2026-12-01)

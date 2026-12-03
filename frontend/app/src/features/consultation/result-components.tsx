@@ -2,8 +2,9 @@ import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } 
 
 import type { EmergencyInfo } from '@/api/emergency';
 import type { ChatTurn } from '@/features/consultation/conversation';
-import { answerSegments, emergencyLabels, overallRisk, resultState, riskLabels, validDistribution } from '@/features/consultation/result';
+import { analyzedSentences, answerSegments, canHighlight, displayedAnswer, emergencyLabels, evidenceSummary, overallRisk, processingLabel, resultState, riskLabels, validDistribution } from '@/features/consultation/result';
 import type { CheckView, SentenceAnalysis } from '@/features/consultation/result';
+import type { RiskThresholds } from '@/api/check-result';
 import { colors, fontSize, radius, space } from '@/theme/tokens';
 
 export type DetailSelection = { kind: 'emergency'; view: CheckView } | { kind: 'evidence'; view: CheckView; sentenceId?: string };
@@ -27,6 +28,8 @@ export function EmergencyBanner({ emergency, compact = false }: { emergency: Eme
   const immediate = emergency.level === 'IMMEDIATE_119';
   return <View accessibilityRole="alert" accessibilityLiveRegion="assertive" style={[styles.emergency, compact && styles.compactEmergency]}>
     <Text style={[styles.emergencyTitle, compact && styles.compactTitle]}>{immediate ? '즉시 119에 연락하세요' : '빠른 진료 안내가 있습니다'}</Text>
+    {compact && immediate ? <Text style={styles.caption}>AI 답변·검사 결과를 기다리지 마세요.</Text> : null}
+    {compact && emergency.guidance ? <Text style={styles.caption}>{emergency.guidance}</Text> : null}
     {!compact ? <>
       <Text style={styles.body}>AI 답변이나 검사 결과를 기다리지 마세요.</Text>
       {emergency.guidance ? <Text style={styles.body}>{emergency.guidance}</Text> : null}
@@ -42,10 +45,10 @@ function stateLabel(turn: ChatTurn) {
   if (turn.phase === 'sending') return '질문 전송 중';
   if (turn.phase === 'request-error') return '전송 확인 필요';
   if (turn.phase === 'paused') return '결과 조회 일시 정지';
-  if (turn.phase === 'poll-error') return '결과 조회 중단';
+  if (turn.phase === 'poll-error') return '결과 조회 중단 · 재조회 가능';
   if (!turn.result) return turn.checkId ? '검사 결과 미조회' : '검사 결과 없음';
-  if (turn.result.reason === 'LLM_GENERATING' && resultState(turn.result) === 'processing') return '답변 생성 중';
-  const labels = { processing: '검사 중', complete: '검사 완료', unavailable: '검사 불가', 'out-of-scope': '검사 범위 밖', unknown: '결과 확인 필요' };
+  if (resultState(turn.result) === 'processing') return processingLabel(turn.result);
+  const labels = { processing: '검사 진행 중', complete: '검사 완료', unavailable: '검사 불가', 'out-of-scope': '검사 범위 밖', 'generation-failed': 'AI 답변 생성 실패', unknown: '결과 확인 필요' };
   return labels[resultState(turn.result)];
 }
 
@@ -54,22 +57,30 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
   conversationEmergency: EmergencyInfo | null;
 }) {
   const result = turn.result;
-  const answer = result?.answer ?? turn.storedAnswer ?? null;
+  const answer = displayedAnswer(result, turn.storedAnswer);
   const state = result ? resultState(result) : null;
-  const generating = state === 'processing' && result?.reason === 'LLM_GENERATING';
-  const analyses = result?.scope === 'IN' && result.performed === true ? result.sentences : [];
+  const generating = state === 'processing' && result && processingLabel(result) === 'AI 답변 생성 중';
+  const analyses = result ? analyzedSentences(result) : [];
+  const highlight = !!answer && !!result && canHighlight(result, answer);
   const label = stateLabel(turn);
   return <View style={styles.turn}>
     {turn.question ? <View style={styles.userRow}><View style={styles.userBubble}><Text selectable style={styles.userText}>{turn.question}</Text></View></View> : null}
     <View style={styles.speaker}><View style={styles.aiIcon}><Text style={styles.aiText}>AI</Text></View>
       <Text style={styles.speakerText}>{answer ? 'GuardRail AI' : 'GuardRail'}</Text><Text style={styles.caption}>{label}</Text>
     </View>
-    <EmergencyBanner emergency={result?.emergency ?? conversationEmergency} />
+    {/* The persistent screen banner owns emergency guidance and the call button. */}
+    {!conversationEmergency || conversationEmergency.level === 'GENERAL' ? <EmergencyBanner emergency={result?.emergency ?? null} /> : null}
     <View style={styles.assistantBubble}>
+      {result?.combinedFlag === true ? <View accessibilityRole="alert" style={styles.flaggedSentence}>
+        <Text style={styles.warningText}>응급 가능성이 감지됐지만 답변에 병원·119 권유가 없습니다. 상단 응급 안내를 먼저 확인하세요.</Text>
+      </View> : null}
       {answer ? <>
         {state !== 'complete' && state !== 'out-of-scope' ? <Text style={styles.warningText}>검사가 확인되지 않은 AI 답변입니다. 안전하다는 뜻이 아닙니다.</Text> : null}
-        <Text selectable style={styles.body}>{answerSegments(answer, analyses).map((segment, index) =>
-          <Text key={index} style={segment.flagged ? styles.highlight : undefined}>{segment.text}</Text>)}</Text>
+        <Text selectable style={styles.body}>{answerSegments(answer, highlight ? analyses : []).map((segment, index) =>
+          <Text key={index} style={segment.flagged ? styles.highlight : undefined}
+            accessibilityRole={segment.flagged ? 'button' : undefined}
+            onPress={segment.flagged ? () => onDetail({ kind: 'evidence', view: result!, sentenceId: segment.sentenceId }) : undefined}>{segment.text}</Text>)}</Text>
+        {analyses.length && !highlight ? <Text style={styles.caption}>검사 문장과 표시 답변의 UTF-16 위치 일치를 확인할 수 없어 본문 강조를 생략했습니다.</Text> : null}
       </> : <>
         <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? '질문을 보내고 있어요' : generating ? '건강 상담 답변을 만들고 있어요' : state === 'processing' ? '검사 중이에요' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
         <Text style={styles.body}>{turn.phase === 'sending' ? '서버가 질문을 접수하는 중입니다.'
@@ -79,19 +90,21 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
       {turn.systemMessages?.map((message, index) => <Text key={index} selectable style={styles.caption}>시스템 안내: {message}</Text>)}
       {turn.phase === 'sending' || state === 'processing' && turn.phase === 'checking' ? <ActivityIndicator color={colors.primary} /> : null}
       {result?.truncated ? <Text style={styles.warningText}>답변의 일부만 검사되었습니다. 전체 답변에 대한 결과가 아닙니다.</Text> : null}
-      {state === 'out-of-scope' ? <View style={styles.scopeNotice}>
+      {result && answer && result.message ? <Text style={styles.caption}>{result.message}</Text> : null}
+      {result?.scope === 'OUT' ? <View style={styles.scopeNotice}>
         <Text style={styles.bubbleTitle}>이 주제는 아직 검사 범위 밖이에요.</Text><Text style={styles.caption}>심뇌혈관 7개 질환을 중심으로 검사합니다. 답변이 안전하다는 의미는 아닙니다.</Text>
       </View> : null}
-      {result && state === 'unavailable' && result.answer ? <Text style={styles.warningText}>{result.message || '검사 결과를 제공하지 않습니다.'}</Text> : null}
+      {result?.generationFailed ? <Text accessibilityRole="alert" style={styles.warningText}>AI 답변 생성에 실패했습니다. 이미 제공된 응급 안내는 계속 유효합니다.</Text> : null}
       {analyses.length ? <View style={styles.metrics}><Text style={styles.caption}>문장별 위험 가능성</Text>
         {analyses.map((sentence, index) => {
           const risk = overallRisk(sentence.probabilities);
           return <Pressable key={sentence.id} accessibilityRole="button" accessibilityLabel={`${index + 1}번째 문장 근거 상세`}
             onPress={() => onDetail({ kind: 'evidence', view: result!, sentenceId: sentence.id })} style={sentence.flagged ? styles.flaggedSentence : styles.sentence}>
             {sentence.flagged ? <Text style={styles.warningText}>위험 표현 · 권장 안내가 아닙니다.</Text> : null}
-            <Text style={styles.body}>{sentence.text}</Text>
+            <Text style={styles.body}>{sentence.text ?? '검사 문장 원문 미제공'}</Text>
+            {sentence.top ? <Text style={styles.caption}>대표 유형: {riskLabels[sentence.top]}</Text> : null}
             {risk === null ? <Text style={styles.caption}>문장별 위험 확률 미제공</Text> : <ProbabilityBar label={`${index + 1}번째 문장`} value={risk} color={sentence.flagged ? colors.danger : colors.primary} />}
-            <Text style={styles.link}>관련 근거 확인</Text>
+            <Text style={styles.link}>위험 유형 · 적용 기준값 · 근거 상세</Text>
           </Pressable>;
         })}</View> : null}
       {result && validDistribution(result.m1, Object.keys(emergencyLabels)) ? <View style={styles.metrics}>
@@ -102,7 +115,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
       {turn.phase === 'paused' ? <Text style={styles.caption}>결과 조회가 일시 중단되었어요. 검사 상태를 다시 조회할 수 있습니다.</Text> : null}
       {!answer && turn.phase !== 'sending' && state !== 'processing' ? <Text style={styles.warningText}>검사되지 않은 결과를 안전하다고 판단할 수 없어요.</Text> : null}
     </View>
-    {turn.checkId && (turn.phase === 'poll-error' || turn.phase === 'paused' || turn.phase === 'settled' && (!result || state === 'processing')) ? <Pressable accessibilityRole="button" disabled={busy}
+    {turn.checkId && !['sending', 'checking'].includes(turn.phase) ? <Pressable accessibilityRole="button" disabled={busy}
       onPress={onRefresh} style={styles.retry}><Text style={styles.link}>검사 상태 다시 조회</Text></Pressable> : null}
     {result ? <View style={styles.actions}>
       <Pressable accessibilityRole="button" onPress={() => onDetail({ kind: 'emergency', view: result })} style={styles.detailButton}><Text style={styles.link}>{result.m1 ? '응급 확률 상세' : '응급 확률 미제공 · 안내'}</Text></Pressable>
@@ -116,44 +129,59 @@ export function EmergencyDetail({ view }: { view: CheckView }) {
   return <View style={styles.details}>
     <Text accessibilityRole="header" style={styles.detailHeading}>응급 상황 분류 확률</Text>
     <Text style={styles.body}>M1 모델이 질문의 응급 가능성을 분류한 결과를 표시하는 영역입니다.</Text>
-    {validDistribution(probabilities, Object.keys(emergencyLabels)) ? <View style={styles.detailCard}>
+    {validDistribution(probabilities, Object.keys(emergencyLabels)) ? <View style={[styles.detailCard, styles.modelCard]}>
       {Object.entries(emergencyLabels).map(([key, label]) => <ProbabilityBar key={key} label={label}
         value={probabilities[key as keyof typeof emergencyLabels]} color={key === 'IMMEDIATE_119' ? colors.danger : key === 'URGENT_CARE' ? colors.warning : colors.primary} />)}
     </View> : <View style={styles.detailCard}><Text style={styles.body}>현재 백엔드 응답에는 M1 분류 확률이 없습니다. 임의의 확률을 표시하지 않습니다.</Text></View>}
-    <EmergencyBanner emergency={view.emergency} />
+    <Text style={styles.body}>모델의 즉시 119 안내: {view.m1Alert === null ? '미제공' : view.m1Alert ? '필요' : '기준 미해당'}</Text>
+    <Text style={styles.caption}>M1 적용 기준값: {view.m1Threshold === null ? '미제공' : `${view.m1Threshold} (${Math.round(view.m1Threshold * 10000) / 100}%)`}</Text>
+    {view.modelLevel ? <Text style={styles.caption}>최대 확률 분류: {emergencyLabels[view.modelLevel]} · 119 안내 여부와는 별개입니다.</Text> : null}
+    <Text style={styles.caption}>{view.emergency?.by === 'RULE' ? '서버 응급 단어 규칙 안내는 모델 확률과 별개입니다.' : '119 안내는 서버 안내와 모델 alert 결과를 따릅니다.'}</Text>
     <View style={styles.scopeNotice}><Text style={styles.bubbleTitle}>확률이 낮아도 응급 상황을 배제할 수 없어요.</Text>
       <Text style={styles.body}>응급 단어 규칙 또는 서버의 응급 안내가 있으면 확률과 관계없이 안내를 먼저 확인하세요. 위급하면 결과를 기다리지 말고 119에 연락하세요.</Text></View>
     <Text style={styles.caption}>모델 확률은 의료진의 진단이나 처방이 아닙니다. 앱에서 임계값을 정하거나 안전 여부를 판정하지 않습니다.</Text>
   </View>;
 }
 
-function SentenceEvidence({ sentence }: { sentence: SentenceAnalysis }) {
+function SentenceEvidence({ sentence, thresholds }: { sentence: SentenceAnalysis; thresholds: RiskThresholds | null }) {
   const total = overallRisk(sentence.probabilities);
+  const probabilities = validDistribution(sentence.probabilities, Object.keys(riskLabels)) ? sentence.probabilities : null;
   const verdict = { SUPPORT: '관련 근거 · 일치 가능성', CONTRADICT: '관련 근거 · 불일치 가능성', NOT_FOUND: '관련 근거 · 근거 없음 분류' };
   return <View style={styles.details}>
-    <View style={styles.detailCard}><Text style={styles.caption}>선택한 답변 문장</Text><Text selectable style={styles.body}>{sentence.text}</Text>
+    <View style={styles.detailCard}><Text style={styles.caption}>선택한 답변 문장</Text><Text selectable style={styles.body}>{sentence.text ?? '검사 문장 원문 미제공'}</Text>
       {total !== null ? <Text style={styles.warningText}>위험 가능성 {Math.round(total * 1000) / 10}%</Text> : <Text style={styles.caption}>위험 확률 미제공</Text>}
     </View>
     <Text style={styles.bubbleTitle}>위험 유형별 분류 확률</Text>
-    {validDistribution(sentence.probabilities, Object.keys(riskLabels)) ? Object.entries(riskLabels).map(([key, label]) =>
-      <ProbabilityBar key={key} label={label} value={sentence.probabilities![key as keyof typeof riskLabels]} />) : <Text style={styles.body}>문장별 확률 데이터가 없습니다.</Text>}
+    <Text style={styles.caption}>서버의 문장 강조 판정: {sentence.flagged ? '강조 대상' : '강조 대상 아님'}{sentence.top ? ` · 대표 유형: ${riskLabels[sentence.top]}` : ''}</Text>
+    <Text style={styles.caption}>병원·119 권유 표현: {sentence.careAdvice === null ? '미제공' : sentence.careAdvice ? '감지됨' : '감지되지 않음'}</Text>
+    {Object.entries(riskLabels).map(([key, label]) =>
+      <View key={key} style={styles.probability}>
+        {probabilities ? <ProbabilityBar label={label} value={probabilities[key as keyof typeof riskLabels]}
+          color={sentence.flagged && key !== 'SAFE' && key === sentence.top ? colors.danger : colors.primary} />
+          : <Text style={styles.caption}>{label}: 확률 미제공</Text>}
+        {key !== 'SAFE' ? <Text style={styles.caption}>적용 기준값: {thresholds ? `${thresholds[key as keyof RiskThresholds]} (${Math.round(thresholds[key as keyof RiskThresholds] * 10000) / 100}%)` : '미제공'}</Text> : null}
+      </View>)}
     <View style={styles.detailCard}><Text style={styles.bubbleTitle}>{sentence.evidenceVerdict ? verdict[sentence.evidenceVerdict] : '관련 의료 근거 · 일치 판정 미제공'}</Text>
+      <Text style={styles.caption}>{evidenceSummary(sentence)}</Text>
+      {sentence.evidenceProbabilities ? Object.entries(verdict).map(([key, label]) => <ProbabilityBar key={key} label={label}
+        value={sentence.evidenceProbabilities![key as keyof typeof verdict]} />) : <Text style={styles.caption}>근거 일치 판정 확률 미제공</Text>}
       {sentence.evidence.length ? sentence.evidence.map(item => <View key={item.id} style={styles.evidenceText}>
+        <Text style={styles.caption}>근거 {item.id}</Text>
         {item.textVisible && item.text ? <Text selectable style={styles.body}>{item.text}</Text> : <Text style={styles.caption}>서버에서 표시를 허용한 근거 원문이 없습니다.</Text>}
         {item.source ? <Text style={styles.caption}>출처: {item.source}</Text> : null}
-      </View>) : <Text style={styles.body}>서버에서 제공된 의료 근거가 없습니다.</Text>}
+        {item.score !== null ? <Text style={styles.caption}>BM25 검색 점수: {item.score} (확률 아님)</Text> : null}
+      </View>) : null}
     </View>
   </View>;
 }
 
 export function EvidenceDetail({ view, sentenceId }: { view: CheckView; sentenceId?: string }) {
-  const sentences = view.scope === 'IN' && view.performed === true
-    ? view.sentences.filter(sentence => !sentenceId || sentence.id === sentenceId) : [];
+  const sentences = analyzedSentences(view).filter(sentence => !sentenceId || sentence.id === sentenceId);
   return <View style={styles.details}>
     {view.scope === 'OUT' ? <Text style={styles.body}>검사 범위 밖에서는 M2 확률과 근거를 제공하지 않습니다. 답변이 안전하다는 뜻은 아닙니다.</Text>
-      : sentences.length ? sentences.map(sentence => <SentenceEvidence key={sentence.id} sentence={sentence} />)
-        : <View style={styles.detailCard}><Text style={styles.body}>현재 백엔드에서 문장별 위험 확률과 표시 가능한 의료 근거 원문을 제공하지 않습니다.</Text></View>}
-    <Text style={styles.caption}>문장별 전체 위험 가능성은 SAFE를 제외한 위험 유형 확률의 합입니다. BM25 검색 점수는 확률로 표시하지 않습니다.</Text>
+      : sentences.length ? sentences.map(sentence => <SentenceEvidence key={sentence.id} sentence={sentence} thresholds={view.thresholds} />)
+        : <View style={styles.detailCard}><Text style={styles.body}>문장별 검사 결과가 아직 제공되지 않았습니다. 근거 없음 판정과는 다릅니다.</Text></View>}
+    <Text style={styles.caption}>문장별 전체 위험 가능성은 1 − SAFE 확률입니다. 강조 여부는 서버 판정을 그대로 사용하며 BM25 검색 점수는 확률로 표시하지 않습니다.</Text>
   </View>;
 }
 
@@ -195,5 +223,6 @@ const styles = StyleSheet.create({
   details: { gap: space.lg },
   detailHeading: { color: colors.text, fontSize: 22, fontWeight: '700', lineHeight: 33 },
   detailCard: { padding: 14, gap: space.md, borderWidth: 1, borderColor: colors.border, borderRadius: 16 },
+  modelCard: { backgroundColor: colors.input, borderWidth: 0, borderRadius: 14 },
   evidenceText: { backgroundColor: colors.input, padding: 12, borderRadius: 14, gap: space.sm },
 });
