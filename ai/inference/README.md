@@ -55,6 +55,7 @@ WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m 
 | `WORKER_ENGINE` | `fake` | 판정 엔진 |
 | `WORKER_M1_DIR` | (없음) | baseline: `ai/training/export_m1_baseline.py` 결과 폴더 / onnx: `ai/training/export_m1_onnx.py` 결과 폴더 (`data/models/m1/<날짜-순번>/`) |
 | `WORKER_ORT_THREADS` | 0 (알아서) | onnx: onnxruntime CPU 스레드. GCP VM(vCPU 2)은 2 |
+| `WORKER_M1_ALERT_THRESHOLD` | (비움 = meta.json 평가 기준값) | 화면 119 안내 기준값. **서비스는 0.40.** 평가 기준값 0.10(119 신고 민감도 0.90)을 그대로 쓰면 평소 건강 질문의 90%에 119가 뜬다(12/3 헬스케어 질문 5,132건: 0.30이면 7%, 0.40이면 0%). 서버는 이 `alert` 또는 응급 단어 규칙(`rule_hit`)이면 119 안내 |
 | `WORKER_INDEX_DIR` | (비움 = 근거 없이) | BM25 근거 색인 폴더(`ai/training/m2/search_evidence.py build` 결과, `data/index/m2/evidence-<버전>/`). 근거 없음 기준 미만이면 `items=[]`·`verdict=NOT_FOUND` |
 | `WORKER_M2_KEYWORDS` | (비움 = 모든 문장 안전) | baseline: M2 금지어 목록 JSON `{"version_id": 0, "rules": [{"id", "risk_type", "patterns": [정규식…]}]}` |
 | `WORKER_M2_DIR` | (비움 = 금지어 목록) | onnx: M2 int8 ONNX 폴더(`ai/training/m2/export_m2_onnx.py` 결과). 입력은 학습과 같은 `M2InputBuilder`(질문 + 문장 + 근거 원문 + M1 결과) |

@@ -87,6 +87,29 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(t["threshold"], 0.01)
         self.assertTrue(t["alert"])
 
+    def test_alert_threshold_separate_from_eval(self):
+        # 화면 119 안내 기준값(WORKER_M1_ALERT_THRESHOLD)이 있으면 그걸로 alert, meta 평가 기준값은 따로 남긴다
+        meta_p = os.path.join(self.d, "meta.json")
+        meta = json.load(open(meta_p))
+        meta["thresholds"] = {"IMMEDIATE_119": 0.01}
+        json.dump(meta, open(meta_p, "w"), ensure_ascii=False)
+        eng = self.engine(m1_alert_threshold=0.99)
+        t = display.triage_result(eng, "콧물이 조금 나요")["emergency"]
+        self.assertEqual(t["threshold"], 0.99)
+        self.assertFalse(t["alert"])
+        self.assertEqual(eng.m1_eval_threshold, 0.01)
+
+    def test_config_reads_new_env(self):
+        keys = {"WORKER_M1_ALERT_THRESHOLD": "0.40"}
+        old = {k: os.environ.get(k) for k in keys}
+        os.environ.update(keys)
+        try:
+            c = Config.from_env(env_file=os.path.join(self.d, "없는.env"))
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(c.m1_alert_threshold, 0.40)
+
     def test_tampered_file_703(self):
         from worker.engines.baseline import ModelLoadError
         with open(os.path.join(self.d, "m1_dept.joblib"), "ab") as f:

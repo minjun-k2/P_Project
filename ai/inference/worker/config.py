@@ -40,6 +40,7 @@ class Config:
     index_dir: str = ""                               # baseline·onnx: BM25 근거 색인 폴더 (비우면 근거 없이)
     m2_dir: str = ""                                  # onnx: M2 int8 ONNX 폴더 (export_m2_onnx.py 결과, 비우면 금지어 목록)
     ort_threads: int = 0                              # onnx: onnxruntime CPU 스레드 (0 = 알아서, VM은 2)
+    m1_alert_threshold: float = 0.0                   # 화면 119 안내 기준값 (0 = meta.json의 평가 기준값, 서비스는 0.40)
     data_dir: str = str(REPO_ROOT / "data")           # 운영 버전 폴더(artifact_path)를 찾는 기준 (등록 도구와 같음)
     version_check: float = 15.0                       # 운영 버전 확인 간격(초). 0이면 끄고 .env 폴더만 씀
     heartbeat: float = 15.0                           # 상태 신호 간격(초). 0이면 끔 (서버: 45초 넘으면 지연, 120초 넘으면 끊김)
@@ -70,6 +71,7 @@ class Config:
         c.index_dir = _path(e("WORKER_INDEX_DIR", c.index_dir))
         c.m2_dir = _path(e("WORKER_M2_DIR", c.m2_dir))
         c.ort_threads = int(e("WORKER_ORT_THREADS", c.ort_threads))
+        c.m1_alert_threshold = float(e("WORKER_M1_ALERT_THRESHOLD", c.m1_alert_threshold))
         c.data_dir = _path(e("WORKER_DATA_DIR", c.data_dir))
         c.version_check = float(e("WORKER_VERSION_CHECK", c.version_check))
         c.heartbeat = float(e("WORKER_HEARTBEAT", c.heartbeat))
