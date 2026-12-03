@@ -16,6 +16,10 @@ public enum ApiError {
     WORKER_KEY(401, 701, "내부 API 인증 실패"),
     WORKER_STALE(409, 711, "이미 종료되었거나 사용할 수 없는 작업"),
     WORKER_BUSY(503, 708, "내부 API 일시 사용 불가"),
+    MLOPS_NOT_PROMOTABLE(409, 951, "교체할 수 없는 버전 (시험 통과 대기 버전만 가능)"),
+    MLOPS_NO_ROLLBACK(409, 952, "되돌릴 직전 운영 버전이 없음"),
+    MLOPS_EVIDENCE_CONFLICT(409, 953, "다른 색인 버전에 이미 있는 근거 ID"),
+    MLOPS_JOB_CLOSED(409, 954, "이미 끝난 재학습 작업"),
     WORKER_SIZE(413, 601, "요청 크기 초과"),
     INTERNAL(500, 500, "서버 내부 오류");
 

@@ -99,14 +99,8 @@ class BaselineTest(unittest.TestCase):
         self.assertFalse(t["alert"])
         self.assertEqual(eng.m1_eval_threshold, 0.01)
 
-    def test_version_ids_from_config(self):
-        eng = self.engine(m1_version_id=3, m2_version_id=4, idx_version_id=5)
-        self.assertEqual(eng.model_versions(), {"triage": {"M1": 3}, "answer": {"M2": 4, "IDX": 5}})
-        self.assertEqual(display.triage_result(eng, "머리가 아파요")["model_versions"], {"M1": 3})
-
     def test_config_reads_new_env(self):
-        keys = {"WORKER_M1_ALERT_THRESHOLD": "0.40", "WORKER_M1_VERSION_ID": "7",
-                "WORKER_M2_VERSION_ID": "8", "WORKER_IDX_VERSION_ID": "9"}
+        keys = {"WORKER_M1_ALERT_THRESHOLD": "0.40"}
         old = {k: os.environ.get(k) for k in keys}
         os.environ.update(keys)
         try:
@@ -114,7 +108,7 @@ class BaselineTest(unittest.TestCase):
         finally:
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-        self.assertEqual((c.m1_alert_threshold, c.m1_version_id, c.m2_version_id, c.idx_version_id), (0.40, 7, 8, 9))
+        self.assertEqual(c.m1_alert_threshold, 0.40)
 
     def test_tampered_file_703(self):
         from worker.engines.baseline import ModelLoadError

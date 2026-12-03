@@ -1,7 +1,7 @@
 import { ApiError } from "./client";
 import { gateRules } from "./metrics";
 import type { AdminApi } from "./admin";
-import type { Deployment, JobEvent, ModelName, ModelVersion, TrainingJob } from "./types";
+import type { Dashboard, Deployment, JobEvent, ModelName, ModelVersion, TrainingJob, WorkerStatus } from "./types";
 
 // 백엔드가 생기기 전 화면 개발·시연용 가짜 데이터. 숫자는 모두 지어낸 것이다(실제 모델 성능 아님)
 const day = (d: number, h = 10) => new Date(Date.UTC(2026, 10, d, h - 9)).toISOString();
@@ -122,5 +122,35 @@ export const mockAdmin: AdminApi = {
     j.created_at = new Date().toISOString();
     jobs = [j, ...jobs];
     return wait(j);
+  },
+  async listWorkers() {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    return wait<WorkerStatus[]>([
+      { worker_id: "worker-01", host: "guardrail-ai", state: "OK", seconds_ago: 8, last_heartbeat_at: ago(8),
+        versions: { M1: { version_id: 2, version_no: 2, status: "ACTIVE" }, M2: { version_id: 5, version_no: 2, status: "ACTIVE" },
+          IDX: { version_id: 8, version_no: 1, status: "ACTIVE" } },
+        mem_used_mb: 1420, tasks_per_min: 12, last_reload: { at: ago(3600), failed: [] } },
+      { worker_id: "worker-02", host: "ceprj3", state: "DISCONNECTED", seconds_ago: 5400, last_heartbeat_at: ago(5400),
+        versions: { M1: { version_id: 1, version_no: 1, status: "ARCHIVED" } }, mem_used_mb: 980, tasks_per_min: 0,
+        last_reload: { at: ago(6000), failed: [{ model: "M2", version_id: 7, error_code: "703" }] } },
+    ]);
+  },
+  async getDashboard() {
+    // 지어낸 숫자 (실제 서비스 통계 아님)
+    const days: [number, number, number, number, number][] = [   // 검사 수, 119 안내, 위험 표시, 범위 밖, 실패
+      [0, 0, 0, 0, 0], [14, 0.21, 0.29, 0.36, 0.07], [38, 0.18, 0.24, 0.32, 0.03], [52, 0.23, 0.27, 0.30, 0.02],
+      [61, 0.2, 0.22, 0.34, 0.02], [44, 0.25, 0.3, 0.27, 0.05], [27, 0.22, 0.26, 0.33, 0.04]];
+    const base = new Date();
+    const trend = days.map(([c, a, f, o, x], i) => {
+      const d = new Date(base); d.setDate(d.getDate() - (6 - i));
+      const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      return c === 0 ? { date, checks: 0, answered: 0, alert_rate: null, flagged_rate: null, out_scope_rate: null, failed_rate: null }
+        : { date, checks: c, answered: Math.round(c * 0.9), alert_rate: a, flagged_rate: f, out_scope_rate: o, failed_rate: x };
+    });
+    const act = (m: ModelName) => ({ ...active(m)!, activated_at: day(26, 14), deploy_status: "RELOADED" });
+    return wait<Dashboard>({ today: trend[6], trend, models: [act("M1"), act("M2"), act("IDX")],
+      workers: { OK: 1, DELAYED: 0, DISCONNECTED: 1 }, reports_pending: 3, jobs_open: 1,
+      alerts: [{ code: "RELOAD_FAILED_worker-02", message: "worker-02 워커가 새 모델을 읽지 못해 예전 모델로 돌고 있습니다", link: "/workers" }],
+      generated_at: new Date().toISOString() });
   },
 };
