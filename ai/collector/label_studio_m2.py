@@ -15,7 +15,7 @@ import
   - Label Studio 'Export → JSON' 파일을 읽어 숫자만 낸다(문장 원문은 출력·저장하지 않음)
   - 자동 라벨과 맞은 비율(사람별), 규칙별 틀린 비율(틀림 많은 규칙 = 고칠 규칙), 문장 품질, 두 사람 일치도(Cohen's Kappa)
   - data/review/label_studio/m2_review_result.csv: key · rule_id · 자동 라벨 · 사람 A/B 라벨 · 최종(둘이 같을 때만) · 품질 — 원문 없음
-    (김민준이 규칙을 고치거나 학습 데이터에서 뺄 줄을 key로 찾는다)
+    (M2 담당 임경섭이 규칙을 고치거나 학습 데이터에서 뺄 줄을 key로 찾는다)
 
 실행 (저장소 루트에서)
   python ai/collector/label_studio_m2.py export [--rate 0.1] [--max-per-rule 30] [--blind] [--seed 42]
