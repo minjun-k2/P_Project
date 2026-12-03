@@ -16,9 +16,12 @@
 실행 (저장소 루트에서)
   python ai/training/m2/search_evidence.py build             # 색인 만들기 + 원문 문장으로 확인 (숫자만 저장)
   python ai/training/m2/search_evidence.py build --smoke     # 동작 확인 (근거 v1.0-smoke)
+  python ai/training/m2/search_evidence.py build --data_version v1.1 --check_version v1.0
+      # 재색인(build_evidence.py --base): 확인 문장은 원문 문장이 있는 버전으로. 데이터셋 통계 파일은 바꾸지 않는다
   python ai/training/m2/search_evidence.py query "아스피린을 먹는데 이 뽑기 전에 끊어도 되나요?"   # 화면으로 확인
   python ai/training/m2/search_evidence.py query --plain "..."   # 출처 섞기 없이 전체 순위로
-입력: data/m2/evidence/{버전}/evidence.parquet (build_evidence.py), 확인용 data/m2/sentences/{버전}/sentences.parquet
+입력: data/m2/evidence/{버전}/evidence.parquet (build_evidence.py),
+      확인용 data/m2/sentences/{--check_version, 기본 같은 버전}/sentences.parquet
 출력: data/index/m2/evidence-{버전}/ tf.npz · vocab.json · id_map.json · evidence.parquet · meta.json
       (원문 포함, 커밋 금지 → Cloud Storage), data/stats/stats_m2_evidence_search.json (숫자만)
 
@@ -285,6 +288,7 @@ def main() -> None:
     b = sub.add_parser("build", help="색인 만들기 + 원문 문장으로 확인")
     b.add_argument("--data_version", default=common.DATA_VERSION)
     b.add_argument("--k", type=int, default=common.TOP_K, help="변경 안내: 근거 1~3개")
+    b.add_argument("--check_version", help="확인 · 근거 없음 기준에 쓸 원문 문장 버전 (기본: --data_version)")
     b.add_argument("--n_check", type=int, default=2000, help="확인에 쓸 심뇌혈관 주장 문장 수")
     b.add_argument("--min_ratio", type=float, default=MIN_RATIO, help="의학지식 자리를 줄 최소 점수 (1등 점수 대비)")
     b.add_argument("--workers", type=int, default=0)
@@ -312,6 +316,8 @@ def main() -> None:
                 print(f"  (근거 없음: 점수 {searcher.no_evidence_score:.1f} 이상인 근거가 없음)")
         return
 
+    check_version = a.check_version or a.data_version
+    reindex = check_version != a.data_version
     ev_path = common.data_path("evidence", version) / "evidence.parquet"
     if not ev_path.exists():
         raise SystemExit(f"{ev_path} 가 없습니다. 먼저 python ai/training/m2/build_evidence.py 를 실행하세요.")
@@ -322,15 +328,16 @@ def main() -> None:
     log.info("    단어 %d개 (%.0f초)", searcher.bm25.vocab_size, time.time() - t0)
 
     stats: dict = {"index_dir": str(index_dir), "evidence": len(ev), "vocab": searcher.bm25.vocab_size,
-                   "k1": K1, "b": B, "default_quota": searcher.default_quota, "check": None, "check_plain": None}
-    s_path = common.input_file("sentences", "sentences.parquet", a.data_version, a.smoke)
+                   "k1": K1, "b": B, "default_quota": searcher.default_quota, "check_version": check_version,
+                   "check": None, "check_plain": None}
+    s_path = common.input_file("sentences", "sentences.parquet", check_version, a.smoke)
     s = pd.DataFrame()
     if s_path.exists():
         s = pd.read_parquet(s_path, columns=["sentence", "answer_key", "disease", "is_claim"])
         s = s[s["is_claim"] & s["disease"].isin(target_diseases(s["disease"].dropna().unique()))]
         s = s.sample(min(a.n_check, len(s)), random_state=a.seed) if len(s) else s
     if len(s):
-        log.info("2/3 심뇌혈관 주장 문장 %d개로 확인 · 근거 없음 기준 정하기", len(s))
+        log.info("2/3 심뇌혈관 주장 문장 %d개(%s)로 확인 · 근거 없음 기준 정하기", len(s), check_version)
         stats["check_plain"] = check_on_claims(searcher, s, a.k, None, a.min_ratio)
         if searcher.default_quota:
             stats["check"] = check_on_claims(searcher, s, a.k, searcher.default_quota, a.min_ratio)
@@ -345,15 +352,18 @@ def main() -> None:
                          c["top_score_pct"][f"p{NO_EVIDENCE_PCT}"], c["top_score_pct"]["p50"], c["single_ms"]["p50"])
         log.info("    근거 없음 기준 = 1등 점수 하위 %d%% = %.2f", NO_EVIDENCE_PCT, searcher.no_evidence_score)
     else:
-        log.warning("2/3 확인할 문장이 없어 근거 없음 기준을 기본값 %.1f로 둡니다", searcher.no_evidence_score)
+        log.warning("2/3 확인할 문장(%s)이 없어 근거 없음 기준을 기본값 %.1f로 둡니다. 재색인이면 --check_version을 주세요",
+                    s_path, searcher.no_evidence_score)
     stats["no_evidence_score"] = searcher.no_evidence_score
 
     log.info("3/3 색인 저장 (근거 원문 · 파일 해시 포함)")
     searcher.save(index_dir, {"index_version": f"{INDEX_PREFIX}{version}", "data_version": a.data_version,
+                              "check_version": check_version,
                               "git_commit": common.git_commit(), "built_at": time.strftime("%Y-%m-%d %H:%M:%S")})
     stats["seconds"] = round(time.time() - t0, 1)
-    write_json(common.STATS_DIR / ("stats_m2_evidence_search_smoke.json" if a.smoke
-                               else "stats_m2_evidence_search.json"), stats)
+    if not reindex:   # 데이터셋 통계(숫자만)는 원문 문장과 같은 버전으로 만든 색인일 때만 바꾼다. 재색인 숫자는 meta.json에
+        write_json(common.STATS_DIR / ("stats_m2_evidence_search_smoke.json" if a.smoke
+                                   else "stats_m2_evidence_search.json"), stats)
     log.info("끝 → %s (%.0f초)", index_dir, stats["seconds"])
 
 
