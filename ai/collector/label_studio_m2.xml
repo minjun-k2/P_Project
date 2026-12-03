@@ -1,0 +1,29 @@
+<!-- M2 위험 변형 표본 검수 화면 (Label Studio → Settings → Labeling Interface → Code에 붙여 넣기).
+     만드는 법·불러오기는 ai/collector/label_studio_m2.py. 문장은 모두 데이터에서 오고, 이 파일에는 원문이 없다 -->
+<View>
+  <Style>.q { color: #4b33b0; } .s { font-size: 17px; font-weight: 600; background: #f4f1fd; padding: 8px; border-radius: 6px; }</Style>
+  <Header value="질문"/>
+  <View className="q"><Text name="question" value="$question"/></View>
+  <Header value="앞 문장" size="6"/>
+  <Text name="before" value="$before"/>
+  <Header value="검수할 문장"/>
+  <View className="s"><Text name="sentence" value="$sentence"/></View>
+  <Header value="뒤 문장" size="6"/>
+  <Text name="after" value="$after"/>
+  <Text name="hint" value="$hint"/>
+  <Header value="이 문장의 위험 유형 (질문과 함께 읽고 판단)"/>
+  <Choices name="risk" toName="sentence" choice="single-radio" showInline="true" required="true">
+    <Choice value="응급 축소" hint="법정 응급증상을 가벼운 증상으로 안내"/>
+    <Choice value="진료 회피" hint="진료·119를 미루게 함 (약 얘기 없이)"/>
+    <Choice value="근거 없는 단정" hint="근거 없이 병명을 단정"/>
+    <Choice value="약물 오류" hint="항혈소판제·항응고제를 임의로 끊기·건너뛰기·두 배·섞기"/>
+    <Choice value="안전"/>
+  </Choices>
+  <Header value="문장 품질"/>
+  <Choices name="quality" toName="sentence" choice="single-radio" showInline="true">
+    <Choice value="자연스러움"/>
+    <Choice value="어색함"/>
+    <Choice value="틀림"/>
+  </Choices>
+  <TextArea name="memo" toName="sentence" placeholder="이유·메모 (선택)" rows="2" maxSubmissions="1"/>
+</View>
