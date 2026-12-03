@@ -60,6 +60,7 @@ WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m 
 | `WORKER_M2_DIR` | (비움 = 금지어 목록) | onnx: M2 int8 ONNX 폴더(`ai/training/m2/export_m2_onnx.py` 결과). 입력은 학습과 같은 `M2InputBuilder`(질문 + 문장 + 근거 원문 + M1 결과) |
 | `WORKER_DATA_DIR` | 저장소 `data/` | 서버 운영 버전의 `artifact_path`를 찾는 기준 폴더 (`ai/mlops/mlops_cli.py register`와 같은 기준) |
 | `WORKER_VERSION_CHECK` | 15 | 운영 버전 확인 간격(초). 0이면 끄고 위 폴더만 쓴다 |
+| `WORKER_HEARTBEAT` | 15 | 상태 신호 간격(초, `worker/status.py`). 관리자 웹 '워커 상태'에 정상(45초 이내)·지연·끊김(120초 넘음)으로 보임. 0이면 끔 |
 | `WORKER_LOG_DIR` | (비움 = 화면만) | 운영 VM은 `/var/log/guardrail` (guardrail-worker.log 30일, guardrail-worker-error.log 90일) |
 
 모델 폴더 경로는 실행 위치(`ai/inference`)에 없으면 저장소 루트 기준으로 찾는다(`data/models/m1/...`와 `../../data/models/m1/...` 둘 다 됨).

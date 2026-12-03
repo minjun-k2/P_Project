@@ -44,7 +44,7 @@ public class MlopsSecurityConfig {
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/internal/mlops/active-versions").hasRole("WORKER")
-                        .requestMatchers(HttpMethod.POST, "/internal/mlops/reloads").hasRole("WORKER")
+                        .requestMatchers(HttpMethod.POST, "/internal/mlops/reloads", "/internal/mlops/heartbeat").hasRole("WORKER")
                         .requestMatchers(HttpMethod.POST, "/internal/mlops/model-versions",
                                 "/internal/mlops/model-versions/{versionId}/evidence",
                                 "/internal/mlops/training-jobs/{jobId}/events").hasRole("TRAINER")

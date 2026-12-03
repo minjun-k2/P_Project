@@ -42,6 +42,7 @@ class Config:
     ort_threads: int = 0                              # onnx: onnxruntime CPU 스레드 (0 = 알아서, VM은 2)
     data_dir: str = str(REPO_ROOT / "data")           # 운영 버전 폴더(artifact_path)를 찾는 기준 (등록 도구와 같음)
     version_check: float = 15.0                       # 운영 버전 확인 간격(초). 0이면 끄고 .env 폴더만 씀
+    heartbeat: float = 15.0                           # 상태 신호 간격(초). 0이면 끔 (서버: 45초 넘으면 지연, 120초 넘으면 끊김)
 
     @classmethod
     def from_env(cls, env_file: str | None = None) -> "Config":
@@ -71,4 +72,5 @@ class Config:
         c.ort_threads = int(e("WORKER_ORT_THREADS", c.ort_threads))
         c.data_dir = _path(e("WORKER_DATA_DIR", c.data_dir))
         c.version_check = float(e("WORKER_VERSION_CHECK", c.version_check))
+        c.heartbeat = float(e("WORKER_HEARTBEAT", c.heartbeat))
         return c

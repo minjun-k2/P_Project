@@ -96,6 +96,20 @@ def active_versions(client: "ApiClient") -> Dict:
     return r.json().get("versions") or {}
 
 
+def post_heartbeat(client: "ApiClient", body: Dict) -> None:
+    """상태 신호 {worker_id, host, versions, mem_used_mb, tasks_per_min}. 서버에 API가 없으면 NotSupported"""
+    try:
+        r = client.s.post(client._url("/internal/mlops/heartbeat"), json=body, timeout=(client.cfg.connect_timeout, 10))
+    except requests.RequestException as e:
+        raise Unreachable(type(e).__name__) from e
+    if r.status_code == 401:
+        raise AuthError("401")
+    if r.status_code in (403, 404):
+        raise NotSupported(str(r.status_code))
+    if r.status_code != 200:
+        raise Unreachable(f"HTTP {r.status_code}")
+
+
 def post_reload(client: "ApiClient", body: Dict) -> None:
     """재로드 결과 {worker_id, loaded: {M1: id…}, failed: [{model, version_id, error_code}]}"""
     try:

@@ -59,5 +59,10 @@ public class AdminMlopsController {
         return ApiResponse.ok("job", mlops.createJob(body, user.userId()));
     }
 
+    @GetMapping("/workers")
+    Map<String, Object> workers() {
+        return ApiResponse.ok("items", mlops.workers(), "thresholds", Map.of("ok_sec", MlopsService.OK_SEC, "down_sec", MlopsService.DOWN_SEC));
+    }
+
     private static String blank(String s) { return s == null || s.isBlank() ? null : s; }
 }
