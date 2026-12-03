@@ -57,7 +57,25 @@ WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m 
 | `WORKER_ORT_THREADS` | 0 (알아서) | onnx: onnxruntime CPU 스레드. GCP VM(vCPU 2)은 2 |
 | `WORKER_INDEX_DIR` | (비움 = 근거 없이) | BM25 근거 색인 폴더(`ai/training/m2/search_evidence.py build` 결과, `data/index/m2/evidence-<버전>/`). 근거 없음 기준 미만이면 `items=[]`·`verdict=NOT_FOUND` |
 | `WORKER_M2_KEYWORDS` | (비움 = 모든 문장 안전) | baseline: M2 금지어 목록 JSON `{"version_id": 0, "rules": [{"id", "risk_type", "patterns": [정규식…]}]}` |
+| `WORKER_M2_DIR` | (비움 = 금지어 목록) | onnx: M2 int8 ONNX 폴더(`ai/training/m2/export_m2_onnx.py` 결과). 입력은 학습과 같은 `M2InputBuilder`(질문 + 문장 + 근거 원문 + M1 결과) |
+| `WORKER_DATA_DIR` | 저장소 `data/` | 서버 운영 버전의 `artifact_path`를 찾는 기준 폴더 (`ai/mlops/mlops_cli.py register`와 같은 기준) |
+| `WORKER_VERSION_CHECK` | 15 | 운영 버전 확인 간격(초). 0이면 끄고 위 폴더만 쓴다 |
 | `WORKER_LOG_DIR` | (비움 = 화면만) | 운영 VM은 `/var/log/guardrail` (guardrail-worker.log 30일, guardrail-worker-error.log 90일) |
+
+모델 폴더 경로는 실행 위치(`ai/inference`)에 없으면 저장소 루트 기준으로 찾는다(`data/models/m1/...`와 `../../data/models/m1/...` 둘 다 됨).
+
+### 운영 버전·재로드 (v0.8, `worker/versions.py`)
+
+관리자 웹에서 '운영으로 교체'·'되돌리기'를 누르면 서버 운영 버전이 바뀐다. 워커는
+1. 시작할 때 `GET /internal/mlops/active-versions`로 운영 버전을 받아 그 폴더로 엔진을 만든다(서버가 안 되면 `.env` 폴더)
+2. 작업 사이에 `WORKER_VERSION_CHECK`초마다 다시 묻고, 바뀐 모델이 있으면 `WORKER_DATA_DIR/<artifact_path>`를 찾아
+   해시(폴더는 `meta.json`, 파일은 그 파일)를 확인한 뒤 새 엔진을 옆에서 만들어 본다
+3. 되면 바꿔 끼우고, 안 되면(702 파일 없음 · 703 해시 다름 · 704 읽기 실패) **예전 모델을 계속 쓴다**. 한 번 실패한 버전은 다시 읽지 않는다
+4. `POST /internal/mlops/reloads`로 결과를 알린다 → 서버 교체 기록 `RELOADED` / `FAILED`(실패면 운영 표시를 교체 전으로 되돌림)
+
+결과의 `model_versions`에는 서버가 준 `version_id`를 넣는다(백엔드는 DB에 등록된 버전만 받고 0은 거절).
+모델 파일을 워커 VM에 가져다 두는 일은 워커가 하지 않는다. 교체 전에 `gh release download`·`gsutil rsync`로 `data/` 아래에 받아 둔다.
+등록·교체 흐름 전체는 [`ai/mlops/README.md`](../mlops/README.md).
 
 ### API 서버 없이 시험하기
 

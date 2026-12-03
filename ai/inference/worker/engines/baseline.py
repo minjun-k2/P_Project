@@ -79,6 +79,7 @@ class BaselineEngine(Engine):
             thr = DEFAULT_119_THRESHOLD
         self.m1_threshold = float(thr)
         self.m2_rules, self.m2_version = self._load_keywords(cfg.m2_keywords)
+        self._init_m2(cfg)                                       # onnx 엔진: 미세조정 M2가 있으면 금지어 대신
         self.evidence = None
         if getattr(cfg, "index_dir", ""):
             from ..evidence import EvidenceIndex
@@ -93,6 +94,9 @@ class BaselineEngine(Engine):
             raise ModelLoadError(704, f"시험 추론 실패: {type(e).__name__}")
 
     m1_dir_hint = "export_m1_baseline.py 결과 폴더"
+
+    def _init_m2(self, cfg):
+        """기준선은 금지어 목록만 쓴다 (onnx 엔진이 미세조정 M2로 바꿈)"""
 
     def _init_m1(self, cfg):
         m = load_model_dir(cfg.m1_dir)

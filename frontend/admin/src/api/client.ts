@@ -50,7 +50,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   const s = loadSession();
   let res = await raw(method, path, body, s?.access_token);
   if (res.status === 401 && s?.refresh_token) {
-    const r = await raw("PUT", "/api/auth/tokens", { refreshToken: s.refresh_token });
+    const r = await raw("PUT", "/api/auth/tokens", { refresh_token: s.refresh_token });   // 백엔드 JSON은 snake_case
     if (r.ok) {
       const t = await r.json();
       saveSession({ ...s, access_token: t.access_token, refresh_token: t.refresh_token });
@@ -62,7 +62,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 }
 
 export async function login(loginId: string, password: string): Promise<Session> {
-  const res = await raw("POST", "/api/auth/tokens", { loginId, password });
+  const res = await raw("POST", "/api/auth/tokens", { login_id: loginId, password });
   const d = await parse<any>(res);
   return { access_token: d.access_token, refresh_token: d.refresh_token, role: d.role, nickname: d.nickname ?? null, login_id: loginId };
 }
