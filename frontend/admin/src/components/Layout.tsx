@@ -6,7 +6,7 @@ import { useAuth } from "../auth";
 const MENU: { group: string; items: { to?: string; label: string; later?: string }[] }[] = [
   { group: "운영", items: [{ to: "/dashboard", label: "운영 현황" }] },
   { group: "AI 모델", items: [{ to: "/versions", label: "AI 버전" }, { to: "/jobs", label: "재학습 작업" }] },
-  { group: "데이터", items: [{ label: "라벨 검수", later: "남으면" }, { label: "정답 표시 확인", later: "확장1" }, { label: "근거 문서", later: "남으면" }] },
+  { group: "데이터", items: [{ label: "라벨 검수", later: "남으면" }, { label: "정답 표시 확인", later: "확장1" }, { to: "/evidence", label: "근거 문서" }] },
   { group: "모니터링", items: [{ label: "품질 지표", later: "확장" }, { to: "/workers", label: "워커 상태" }] },
   { group: "계정", items: [{ label: "사용자·API 키", later: "확장1" }] },
 ];

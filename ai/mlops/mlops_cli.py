@@ -201,6 +201,27 @@ def cmd_jobs(a, api: Api) -> int:
     return 0
 
 
+def cmd_docs(a, api: Api) -> int:
+    """관리자 웹에서 등록한 색인 대기 근거 문서를 문단 단위 JSONL로 받는다 (새 색인을 만들 때 근거 문서에 더함).
+    한 줄 = {document_id, source_type, source_name, source_year, paragraph_no, text}. 원문이라 data/ 아래(커밋 금지)에 둔다"""
+    res = api.call("GET", "/internal/mlops/evidence-documents/pending", params={"job": a.job} if a.job else None)
+    docs = (res or {}).get("documents", [])
+    out = resolve(a.out) if a.out else DATA_DIR / "m2" / "extra_documents" / (f"job-{a.job}.jsonl" if a.job else "pending.jsonl")
+    if api.dry:
+        print(f"[dry-run] → {out}")
+        return 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with open(out, "w", encoding="utf-8") as f:
+        for d in docs:
+            for i, text in enumerate(d.get("paragraphs", []), 1):
+                f.write(json.dumps({"document_id": d["document_id"], "source_type": d["source_type"], "source_name": d["source_name"],
+                                    "source_year": d.get("source_year"), "paragraph_no": i, "text": text}, ensure_ascii=False) + "\n")
+                n += 1
+    print(f"근거 문서 {len(docs)}개 · 문단 {n:,}개 → {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     load_env()
     ap = argparse.ArgumentParser(description="MLOps 도구 (버전 등록 · 재학습 작업)")
@@ -217,6 +238,11 @@ def main(argv=None) -> int:
     r.add_argument("--dataset-version-id", type=int)
     r.add_argument("--operator", help="IDX: 근거 문서 등록자(관리자 아이디)")
     r.add_argument("--data-version", help="IDX: 근거 데이터 버전(기본 색인 meta.json)")
+    dc = sub.add_parser("docs", help="근거 문서")
+    dcs = dc.add_subparsers(dest="docs_cmd", required=True)
+    dp = dcs.add_parser("pending", help="색인 대기 문서를 문단 JSONL로 받기")
+    dp.add_argument("--job", type=int, help="재색인 작업 번호 (그 작업에 담긴 문서만)")
+    dp.add_argument("--out", help="기본 data/m2/extra_documents/job-<번호>.jsonl")
     j = sub.add_parser("jobs", help="재학습 작업")
     js = j.add_subparsers(dest="jobs_cmd", required=True)
     n = js.add_parser("next", help="대기 작업 하나 가져가기")
@@ -230,7 +256,7 @@ def main(argv=None) -> int:
     e.add_argument("--error-code")
     a = ap.parse_args(argv)
     api = Api(a.backend or env("BACKEND_URL", "http://127.0.0.1:8080"), env("MLOPS_TRAINING_TOKEN"), a.dry_run)
-    return cmd_register(a, api) if a.cmd == "register" else cmd_jobs(a, api)
+    return {"register": cmd_register, "docs": cmd_docs, "jobs": cmd_jobs}[a.cmd](a, api)
 
 
 if __name__ == "__main__":

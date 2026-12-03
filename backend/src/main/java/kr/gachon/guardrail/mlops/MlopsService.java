@@ -41,10 +41,12 @@ public class MlopsService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
+    private final EvidenceDocService docs;
 
-    public MlopsService(JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager manager) {
+    public MlopsService(JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager manager, EvidenceDocService docs) {
         this.jdbc = jdbc;
         this.json = json;
+        this.docs = docs;
         this.tx = new TransactionTemplate(manager);
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -154,6 +156,10 @@ public class MlopsService {
             if (jobId != null) {
                 jobEvent(jobId, "EVALUATED", 1.0, "승격 검증셋 평가 결과 등록 → v" + no);
                 jobEvent(jobId, "PASSED", 1.0, "시험 통과 규칙 판정: " + (ok ? "통과, v" + no + " 대기" : "탈락 (" + PromotionGate.reasons(rules) + ")"));
+                if ("IDX".equals(model)) {   // 재색인 작업에 담긴 색인 대기 문서 → 이 색인 버전의 '색인됨'
+                    int n = docs.markIndexed(jobId, id);
+                    if (n > 0) jobEvent(jobId, "PASSED", 1.0, "근거 문서 " + n + "개를 v" + no + " 색인에 넣음");
+                }
             }
             var out = new LinkedHashMap<String, Object>();
             out.put("version", version(versionRow(id)));
@@ -203,7 +209,7 @@ public class MlopsService {
             for (long doc : docs.values())
                 jdbc.update("UPDATE EVIDENCE_DOCUMENT SET PARAGRAPHS=(SELECT COUNT(*) FROM EVIDENCE_DOC WHERE DOC_ID=?) WHERE DOCUMENT_ID=?", doc, doc);
             int total = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM EVIDENCE_DOC e JOIN EVIDENCE_DOCUMENT d ON d.DOCUMENT_ID=e.DOC_ID WHERE d.INDEXED_VERSION_ID=?
+                SELECT COUNT(*) FROM EVIDENCE_DOC e JOIN EVIDENCE_DOCUMENT d ON d.DOCUMENT_ID=e.DOC_ID WHERE d.INDEXED_VERSION_ID=? AND d.STORAGE_PATH NOT LIKE 'db:pending%'
                 """, Integer.class, versionId);
             return Map.of("inserted", inserted, "updated", updated, "total", total);
         });
@@ -648,14 +654,15 @@ public class MlopsService {
         jdbc.update("UPDATE TRAINING_JOB SET STATUS=?,PROGRESS=COALESCE(?,PROGRESS),UPDATED_AT=? WHERE JOB_ID=?", status, progress, now(), id);
     }
 
+    /** 색인에서 온 근거 문단을 담는 문서(색인 버전 × 출처 유형). 관리자가 올린 문서(db:pending/…)와 섞지 않는다 */
     private long evidenceDocument(long versionId, String type, String path, long user) {
-        var rows = jdbc.queryForList("SELECT DOCUMENT_ID FROM EVIDENCE_DOCUMENT WHERE INDEXED_VERSION_ID=? AND SOURCE_TYPE=?", versionId, type);
+        var rows = jdbc.queryForList("SELECT DOCUMENT_ID FROM EVIDENCE_DOCUMENT WHERE INDEXED_VERSION_ID=? AND SOURCE_TYPE=? AND STORAGE_PATH NOT LIKE 'db:pending%'", versionId, type);
         if (!rows.isEmpty()) return ((Number) rows.get(0).get("DOCUMENT_ID")).longValue();
         jdbc.update("""
             INSERT INTO EVIDENCE_DOCUMENT(SOURCE_TYPE,SOURCE_NAME,SOURCE_YEAR,STORAGE_PATH,PARAGRAPHS,STATUS,INDEXED_VERSION_ID,CREATED_BY,CREATED_AT)
             VALUES(?,?,NULL,?,0,'INDEXED',?,?,?)
             """, type, type, path, versionId, user, now());
-        return jdbc.queryForObject("SELECT DOCUMENT_ID FROM EVIDENCE_DOCUMENT WHERE INDEXED_VERSION_ID=? AND SOURCE_TYPE=?", Long.class, versionId, type);
+        return jdbc.queryForObject("SELECT MAX(DOCUMENT_ID) FROM EVIDENCE_DOCUMENT WHERE INDEXED_VERSION_ID=? AND SOURCE_TYPE=? AND STORAGE_PATH NOT LIKE 'db:pending%'", Long.class, versionId, type);
     }
 
     private long adminUser(String login) {

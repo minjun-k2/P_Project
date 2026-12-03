@@ -133,6 +133,14 @@
 `{"items":[{"worker_id","host","state":"OK|DELAYED|DISCONNECTED","seconds_ago","last_heartbeat_at","versions":{"M1":{"version_id","version_no","status"}},"mem_used_mb","tasks_per_min","last_reload"}],"thresholds":{"ok_sec":45,"down_sec":120}}`.
 워커가 15초마다 `POST /internal/mlops/heartbeat`로 신호를 보낸다(`ai/mlops/README.md`).
 
+## 2-6. 근거 문서 — `/api/admin/evidence-documents` (12/3 추가, 와이어프레임 A15)
+
+- `GET` → `{"items":[{"document_id","source_type","source_name","source_year","paragraphs","status":"PENDING|INDEXED","indexed_version":{"version_id","version_no","status"},"created_by","created_at"}],"active_index","open_reindex_job","source_types"}`
+- `POST` `{"source_type":"진료지침","source_name":"…","source_year":"2026","text":"…"}` → `{"document":{…}}`. 유형은 의료진답변·의학지식·법정응급증상·진료지침·기타, 글 1MB·2,000문단까지(빈 줄로 나눔, 10자 미만 제외)
+- `DELETE /{documentId}` 색인 대기 문서만(409 · 955), 진행 중인 재색인에 담긴 문서는 못 지움(409 · 956)
+- `POST /reindex` `{"reason":"…"}` → `{"job":{…}}` IDX REINDEX 작업(PARAMS.documents에 색인 대기 문서 번호). 진행 중인 재색인이 있으면 409 · 956
+- 설계서의 서명 URL·Cloud Storage 업로드 대신 글을 본문으로 받는다(연동 전). 흐름은 `ai/mlops/README.md` '근거 문서 추가 → 재색인'
+
 ## 3. 정할 것 (이형진 확인)
 
 - [ ] 경로·필드 이름이 위와 같아도 되는지

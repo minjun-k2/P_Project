@@ -1,6 +1,6 @@
 import { api, login as realLogin, logout as realLogout } from "./client";
 import { mockAdmin } from "./mock";
-import type { Dashboard, Deployment, JobDetail, ModelName, ModelVersion, NewJob, Session, TrainingJob, VersionDetail, WorkerStatus } from "./types";
+import type { Dashboard, Deployment, EvidenceDocList, EvidenceDocument, NewEvidenceDoc, JobDetail, ModelName, ModelVersion, NewJob, Session, TrainingJob, VersionDetail, WorkerStatus } from "./types";
 
 // 화면이 부르는 함수 모음. VITE_USE_MOCK=1이면 백엔드 없이 가짜 데이터로 돈다(같은 함수·같은 모양)
 export interface AdminApi {
@@ -15,6 +15,10 @@ export interface AdminApi {
   createJob(job: NewJob): Promise<TrainingJob>;
   listWorkers(): Promise<WorkerStatus[]>;
   getDashboard(): Promise<Dashboard>;
+  listEvidenceDocs(): Promise<EvidenceDocList>;
+  addEvidenceDoc(doc: NewEvidenceDoc): Promise<EvidenceDocument>;
+  deleteEvidenceDoc(documentId: number): Promise<void>;
+  reindex(reason: string): Promise<TrainingJob>;
 }
 
 const q = (o: Record<string, string | undefined>) => {
@@ -36,6 +40,10 @@ export const realAdmin: AdminApi = {
   createJob: async (job) => (await api<{ job: TrainingJob }>("POST", "/api/admin/training-jobs", job)).job,
   listWorkers: async () => (await api<{ items: WorkerStatus[] }>("GET", "/api/admin/workers")).items,
   getDashboard: () => api<Dashboard>("GET", "/api/admin/dashboard"),
+  listEvidenceDocs: () => api<EvidenceDocList>("GET", "/api/admin/evidence-documents"),
+  addEvidenceDoc: async (doc) => (await api<{ document: EvidenceDocument }>("POST", "/api/admin/evidence-documents", doc)).document,
+  deleteEvidenceDoc: async (id) => { await api("DELETE", `/api/admin/evidence-documents/${id}`); },
+  reindex: async (reason) => (await api<{ job: TrainingJob }>("POST", "/api/admin/evidence-documents/reindex", { reason })).job,
 };
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "1";
