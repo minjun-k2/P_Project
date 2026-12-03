@@ -66,6 +66,7 @@ python ai/mlops/mlops_cli.py --dry-run register ...                             
 |---|---|---|
 | 워커 키 | `GET /internal/mlops/active-versions` | 모델별 운영 버전 `{version_id, version_no, artifact_path, artifact_sha256, deployment_id}` |
 | 워커 키 | `POST /internal/mlops/reloads` | `{worker_id, loaded: {M1: id…}, failed: [{model, version_id, error_code}]}` |
+| 워커 키 | `POST /internal/mlops/heartbeat` | 상태 신호 15초마다 `{worker_id, host, versions, mem_used_mb, tasks_per_min}` → `WORKER_STATUS`. 관리자 `GET /api/admin/workers`가 정상(45초 이내)·지연·끊김(120초 넘음)으로 보여 줌 |
 | 학습 키 | `POST /internal/mlops/model-versions` | 버전 등록 `{model_name, artifact_path, artifact_sha256, promo_version, metrics, job_id?, mlflow_run_id?}` |
 | 학습 키 | `POST /internal/mlops/model-versions/{id}/evidence` | IDX 근거 문단 `{operator, data_version, items: [{evidence_id, source_type, source, text, disease, show_text}]}` (1,000개까지) |
 | 학습 키 | `GET /internal/mlops/training-jobs/next?model=&runner=` | 대기 작업 가져가기 (없으면 204) |

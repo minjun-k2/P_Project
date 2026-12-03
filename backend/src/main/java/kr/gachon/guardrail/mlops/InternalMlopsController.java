@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
  * MLOps 내부 API (MlopsSecurityConfig: 워커 키 → WORKER, 학습 키 → TRAINER).
  *   WORKER  GET  /internal/mlops/active-versions               운영 버전 (워커가 15초마다)
  *   WORKER  POST /internal/mlops/reloads                       재로드 결과
+ *   WORKER  POST /internal/mlops/heartbeat                     상태 신호 (15초마다)
  *   TRAINER POST /internal/mlops/model-versions                버전 등록 (승격 규칙 판정)
  *   TRAINER POST /internal/mlops/model-versions/{id}/evidence  근거 색인 버전의 근거 문단 올리기
  *   TRAINER GET  /internal/mlops/training-jobs/next            대기 작업 가져가기 (없으면 204)
@@ -28,6 +29,12 @@ public class InternalMlopsController {
     @GetMapping("/active-versions")
     ResponseEntity<Map<String, Object>> active() {
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(ApiResponse.ok("versions", mlops.activeVersions()));
+    }
+
+    @PostMapping("/heartbeat")
+    Map<String, Object> heartbeat(@RequestBody JsonNode body) {
+        mlops.heartbeat(body);
+        return ApiResponse.ok();
     }
 
     @PostMapping("/reloads")

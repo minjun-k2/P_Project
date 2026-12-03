@@ -8,6 +8,7 @@ import Jobs from "./pages/Jobs";
 import Login from "./pages/Login";
 import VersionDetail from "./pages/VersionDetail";
 import Versions from "./pages/Versions";
+import Workers from "./pages/Workers";
 import "./styles.css";
 
 function RequireAdmin({ children }: { children: ReactNode }) {
@@ -28,6 +29,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/versions/:id" element={<VersionDetail />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/jobs/:id" element={<JobDetail />} />
+            <Route path="/workers" element={<Workers />} />
           </Route>
           <Route path="*" element={<Navigate to="/versions" replace />} />
         </Routes>

@@ -277,6 +277,66 @@ public class MlopsService {
         });
     }
 
+    // ================================================================ 워커 상태 (설계서 〈표 2.2〉 워커 상태 보고)
+    static final int OK_SEC = 45, DOWN_SEC = 120;   // 정상 45초 이내 · 지연 · 끊김 120초 초과
+    private static final Pattern WORKER_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,29}");
+
+    /** 워커가 15초마다 보낸다: {worker_id, host, versions: {M1: id…}, mem_used_mb, tasks_per_min} */
+    public void heartbeat(JsonNode b) {
+        String worker = text(b, "worker_id", 30);
+        require(WORKER_ID.matcher(worker).matches());
+        String host = text(b, "host", 60);
+        JsonNode v = b.path("versions");
+        require(v.isObject() && v.size() <= 3);
+        var versions = new LinkedHashMap<String, Long>();
+        v.fields().forEachRemaining(e -> {
+            require(MODELS.contains(e.getKey()) && e.getValue().canConvertToLong() && e.getValue().longValue() >= 0);
+            versions.put(e.getKey(), e.getValue().longValue());
+        });
+        Integer mem = optInt(b, "mem_used_mb", 1_000_000), rate = optInt(b, "tasks_per_min", 100_000);
+        jdbc.update("""
+            INSERT INTO WORKER_STATUS(WORKER_ID,HOST,VERSIONS,MEM_USED_MB,TASKS_PER_MIN,LAST_RELOAD,LAST_HEARTBEAT_AT) VALUES(?,?,?,?,?,NULL,?)
+            ON DUPLICATE KEY UPDATE HOST=VALUES(HOST),VERSIONS=VALUES(VERSIONS),MEM_USED_MB=VALUES(MEM_USED_MB),
+                TASKS_PER_MIN=VALUES(TASKS_PER_MIN),LAST_HEARTBEAT_AT=VALUES(LAST_HEARTBEAT_AT)
+            """, worker, host, encode(versions), mem, rate, now());
+    }
+
+    /** 관리자 워커 상태 화면. 마지막 신호로부터 지난 초로 정상 · 지연 · 끊김을 정한다 */
+    public List<Map<String, Object>> workers() {
+        var now = now();
+        var out = new ArrayList<Map<String, Object>>();
+        for (var r : jdbc.queryForList("SELECT * FROM WORKER_STATUS ORDER BY LAST_HEARTBEAT_AT DESC")) {
+            var at = r.get("LAST_HEARTBEAT_AT") instanceof java.sql.Timestamp t ? t.toLocalDateTime() : (LocalDateTime) r.get("LAST_HEARTBEAT_AT");
+            long ago = Math.max(0, java.time.Duration.between(at, now).getSeconds());
+            var m = new LinkedHashMap<String, Object>();
+            m.put("worker_id", r.get("WORKER_ID"));
+            m.put("host", r.get("HOST"));
+            m.put("state", ago <= OK_SEC ? "OK" : ago <= DOWN_SEC ? "DELAYED" : "DISCONNECTED");
+            m.put("seconds_ago", ago);
+            m.put("last_heartbeat_at", iso(at));
+            var versions = new LinkedHashMap<String, Object>();
+            node(r.get("VERSIONS")).fields().forEachRemaining(e -> {
+                long id = e.getValue().asLong();
+                var no = id <= 0 ? List.<Map<String, Object>>of()
+                        : jdbc.queryForList("SELECT VERSION_NO,STATUS FROM MODEL_VERSION WHERE VERSION_ID=?", id);
+                versions.put(e.getKey(), no.isEmpty() ? Map.of("version_id", id)
+                        : Map.of("version_id", id, "version_no", no.get(0).get("VERSION_NO"), "status", no.get(0).get("STATUS")));
+            });
+            m.put("versions", versions);
+            m.put("mem_used_mb", r.get("MEM_USED_MB"));
+            m.put("tasks_per_min", r.get("TASKS_PER_MIN"));
+            m.put("last_reload", r.get("LAST_RELOAD") == null ? null : node(r.get("LAST_RELOAD")));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static Integer optInt(JsonNode b, String key, int max) {
+        if (!b.hasNonNull(key)) return null;
+        require(b.path(key).canConvertToInt() && b.path(key).intValue() >= 0 && b.path(key).intValue() <= max);
+        return b.path(key).intValue();
+    }
+
     // ================================================================ 재학습 작업
     public List<Map<String, Object>> listJobs(String model, String status) {
         if (model != null) model(model);

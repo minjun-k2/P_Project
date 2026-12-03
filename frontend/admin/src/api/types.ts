@@ -82,6 +82,21 @@ export interface NewJob {
   reason: string;
 }
 
+/** 워커 상태 (WORKER_STATUS). 마지막 신호로부터 45초 이내 정상, 120초 이내 지연, 넘으면 끊김 */
+export type WorkerState = "OK" | "DELAYED" | "DISCONNECTED";
+
+export interface WorkerStatus {
+  worker_id: string;
+  host: string;
+  state: WorkerState;
+  seconds_ago: number;
+  last_heartbeat_at: string;
+  versions: Partial<Record<ModelName, { version_id: number; version_no?: number; status?: VersionStatus }>>;
+  mem_used_mb: number | null;
+  tasks_per_min: number | null;
+  last_reload: { at: string; failed: { model: ModelName; version_id: number; error_code: string }[] } | null;
+}
+
 export interface Session {
   access_token: string;
   refresh_token: string;

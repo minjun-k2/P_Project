@@ -1,7 +1,7 @@
 import { ApiError } from "./client";
 import { gateRules } from "./metrics";
 import type { AdminApi } from "./admin";
-import type { Deployment, JobEvent, ModelName, ModelVersion, TrainingJob } from "./types";
+import type { Deployment, JobEvent, ModelName, ModelVersion, TrainingJob, WorkerStatus } from "./types";
 
 // 백엔드가 생기기 전 화면 개발·시연용 가짜 데이터. 숫자는 모두 지어낸 것이다(실제 모델 성능 아님)
 const day = (d: number, h = 10) => new Date(Date.UTC(2026, 10, d, h - 9)).toISOString();
@@ -122,5 +122,17 @@ export const mockAdmin: AdminApi = {
     j.created_at = new Date().toISOString();
     jobs = [j, ...jobs];
     return wait(j);
+  },
+  async listWorkers() {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    return wait<WorkerStatus[]>([
+      { worker_id: "worker-01", host: "guardrail-ai", state: "OK", seconds_ago: 8, last_heartbeat_at: ago(8),
+        versions: { M1: { version_id: 2, version_no: 2, status: "ACTIVE" }, M2: { version_id: 5, version_no: 2, status: "ACTIVE" },
+          IDX: { version_id: 8, version_no: 1, status: "ACTIVE" } },
+        mem_used_mb: 1420, tasks_per_min: 12, last_reload: { at: ago(3600), failed: [] } },
+      { worker_id: "worker-02", host: "ceprj3", state: "DISCONNECTED", seconds_ago: 5400, last_heartbeat_at: ago(5400),
+        versions: { M1: { version_id: 1, version_no: 1, status: "ARCHIVED" } }, mem_used_mb: 980, tasks_per_min: 0,
+        last_reload: { at: ago(6000), failed: [{ model: "M2", version_id: 7, error_code: "703" }] } },
+    ]);
   },
 };
