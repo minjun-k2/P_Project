@@ -37,6 +37,8 @@ export default function ConsultationScreen() {
   const count = Array.from(draft).length;
   const cooldown = Math.max(0, Math.ceil((blockedUntil - clock) / 1000));
   const disabled = busy || loggingOut || cooldown > 0;
+  // Keep an open detail sheet synchronized with delayed TRIAGE/ANSWER responses.
+  const detailView = detail ? turns.find(turn => turn.result?.checkId === detail.view.checkId)?.result ?? detail.view : null;
 
   useEffect(() => {
     if (blockedUntil <= Date.now()) return;
@@ -181,8 +183,8 @@ export default function ConsultationScreen() {
         <View style={styles.detailHeader}><Header title={detail?.kind === 'emergency' ? '응급 확률 상세' : '검사 근거'} onBack={() => setDetail(null)} /></View>
         <EmergencyBanner emergency={emergency} compact />
         <ScrollView contentContainerStyle={styles.detailContent}>
-          <View style={styles.column}>{detail?.kind === 'emergency' ? <EmergencyDetail view={detail.view} />
-            : detail?.kind === 'evidence' ? <EvidenceDetail view={detail.view} sentenceId={detail.sentenceId} /> : null}</View>
+          <View style={styles.column}>{detail?.kind === 'emergency' && detailView ? <EmergencyDetail view={detailView} />
+            : detail?.kind === 'evidence' && detailView ? <EvidenceDetail view={detailView} sentenceId={detail.sentenceId} /> : null}</View>
         </ScrollView>
       </SafeAreaView>
     </Modal>

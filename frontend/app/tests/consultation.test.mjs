@@ -243,7 +243,7 @@ test('unknown legacy contracts never imply safe, complete, or inspection scope',
   assert.equal(resultState({ ...view, status: 'TIMEOUT' }), 'unavailable');
 });
 
-test('M2 overall risk sums only the four risk probabilities; BM25 and top-class score are not inputs', () => {
+test('M2 overall risk uses 1-SAFE; BM25 and top-class score are not inputs', () => {
   const probabilities = { EMERGENCY_DOWNPLAY: 0.2, CARE_AVOIDANCE: 0.1, UNSUPPORTED_CLAIM: 0.05, DRUG_ERROR: 0.15, SAFE: 0.5 };
   assert.equal(overallRisk(probabilities), 0.5);
   assert.equal(overallRisk({ ...probabilities, score: 24.8 }), 0.5);
@@ -254,7 +254,7 @@ test('M2 overall risk sums only the four risk probabilities; BM25 and top-class 
 
 test('sentence highlights preserve original Unicode text and reject mismatched or overlapping offsets', () => {
   const answer = '😀 첫 문장. 둘째 문장.';
-  const sentence = { id: 's1', text: '첫 문장.', start: 2, end: 7, flagged: true };
+  const sentence = { id: 's1', text: '첫 문장.', start: 3, end: 8, flagged: true };
   const segments = answerSegments(answer, [sentence]);
   assert.equal(segments.map(s => s.text).join(''), answer);
   assert.equal(segments.find(s => s.flagged).text, sentence.text);
