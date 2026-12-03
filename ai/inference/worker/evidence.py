@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Tuple
 
 from .engines.base import ModelLoadError
 
@@ -38,11 +38,16 @@ class EvidenceIndex:
 
     def lookup(self, sentences: Sequence[str]) -> List[Dict]:
         """문장마다 {"verdict": None|"NOT_FOUND", "probs": None, "items": [{"evidence_id", "score"}]}"""
+        return self.lookup_texts(sentences)[0]
+
+    def lookup_texts(self, sentences: Sequence[str]) -> Tuple[List[Dict], List[List[str]]]:
+        """lookup과 같고, M2 입력에 넣을 근거 원문(점수 순)도 함께 돌려준다. 원문은 서버로 올리지 않는다"""
         if not sentences:
-            return []
-        out = []
+            return [], []
+        out, texts = [], []
         for hits in self.searcher.search(list(sentences), k=self.k):
             good = self.searcher.relevant(hits)
             out.append({"verdict": None if good else "NOT_FOUND", "probs": None,
                         "items": [{"evidence_id": str(h.evidence_id), "score": round(float(h.score), 3)} for h in good]})
-        return out
+            texts.append([str(h.text) for h in good])
+        return out, texts

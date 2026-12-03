@@ -4,6 +4,11 @@
 > 관리자 웹(`frontend/admin`)은 이 모양대로 만들어 두었고, 백엔드가 생기기 전에는 `npm run dev:mock`으로 같은 모양의 가짜 데이터로 돈다
 > (`src/api/mock.ts`가 이 문서의 동작 기준).
 > DB는 PR #16 스키마의 `MODEL_VERSION` · `VERSION_METRIC` · `DEPLOYMENT` · `TRAINING_JOB` · `JOB_EVENT`를 그대로 쓴다.
+>
+> **2026-12-03 구현됨**: 백엔드 `kr.gachon.guardrail.mlops`(이 문서의 경로·필드 그대로, 이형진 파일은 `SecurityConfig`의 관리자 경로 허용 줄과
+> `ApiError` 코드 4개만 추가). 학습 쪽·워커 쪽 내부 API와 사용법은 [`ai/mlops/README.md`](../../ai/mlops/README.md).
+> 아래 3절의 정할 것은 구현에서 이렇게 정했다: 오류 코드 951~954, SPLIT `promo`·`test`, 워커 알림은 상태 신호 대신
+> 워커가 `GET /internal/mlops/active-versions`를 15초마다 묻는 방식. 교체 기록 상태에 `SUPERSEDED`(워커 반영 전에 다음 교체가 들어옴)를 더함.
 
 ## 공통
 

@@ -77,6 +77,37 @@ class ApiClient:
         raise UploadFailed(last)
 
 
+class NotSupported(Exception):
+    """서버에 MLOps 내부 API가 없음(404·403). 운영 버전 확인을 끄고 .env 폴더만 쓴다"""
+
+
+def active_versions(client: "ApiClient") -> Dict:
+    """운영 버전 {M1|M2|IDX: {version_id, version_no, artifact_path, artifact_sha256, deployment_id} | None}"""
+    try:
+        r = client.s.get(client._url("/internal/mlops/active-versions"), timeout=(client.cfg.connect_timeout, 10))
+    except requests.RequestException as e:
+        raise Unreachable(type(e).__name__) from e
+    if r.status_code == 401:
+        raise AuthError("401")
+    if r.status_code in (403, 404):
+        raise NotSupported(str(r.status_code))
+    if r.status_code != 200:
+        raise Unreachable(f"HTTP {r.status_code}")
+    return r.json().get("versions") or {}
+
+
+def post_reload(client: "ApiClient", body: Dict) -> None:
+    """재로드 결과 {worker_id, loaded: {M1: id…}, failed: [{model, version_id, error_code}]}"""
+    try:
+        r = client.s.post(client._url("/internal/mlops/reloads"), json=body, timeout=(client.cfg.connect_timeout, 10))
+    except requests.RequestException as e:
+        raise Unreachable(type(e).__name__) from e
+    if r.status_code == 401:
+        raise AuthError("401")
+    if r.status_code != 200:
+        raise Unreachable(f"HTTP {r.status_code}")
+
+
 def _result_code(r) -> Optional[int]:
     try:
         return int(r.json().get("result_code"))
