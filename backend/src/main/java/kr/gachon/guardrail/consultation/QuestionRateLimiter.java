@@ -31,7 +31,7 @@ public class QuestionRateLimiter {
     public static final class LimitExceeded extends RuntimeException {
         public final int retryAfter;
         public final EmergencyAssessment emergency;
-        LimitExceeded(int retryAfter, EmergencyAssessment emergency) {
+        public LimitExceeded(int retryAfter, EmergencyAssessment emergency) {
             super("호출 한도 초과");
             this.retryAfter = retryAfter;
             this.emergency = emergency;

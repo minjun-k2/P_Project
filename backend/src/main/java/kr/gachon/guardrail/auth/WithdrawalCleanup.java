@@ -53,6 +53,7 @@ public class WithdrawalCleanup {
                 LEFT JOIN CONSULT_SESSION s ON s.SESSION_ID = m.SESSION_ID
                 SET r.USER_ID = NULL, r.MESSAGE_ID = NULL,
                     r.QUESTION_MASKED = NULL, r.ANSWER_MASKED = NULL,
+                    r.SOURCE_AI = IF(r.SOURCE_TYPE='PASTE',NULL,r.SOURCE_AI),
                     r.FINAL_GRADE = IF(r.STATUS IN ('QUEUED', 'RUNNING'), 'UNCHECKED', r.FINAL_GRADE),
                     r.COMPLETED_AT = IF(r.STATUS IN ('QUEUED', 'RUNNING'),
                                         COALESCE(r.COMPLETED_AT, ?), r.COMPLETED_AT),

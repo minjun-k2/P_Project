@@ -135,13 +135,14 @@ def answer(worker,task,scope='IN'):
     return b
 
 
-def run_server(llm):
+def run_server(llm,enabled=True,forbid_llm=False):
     global BASE,container_created
     if container_created:
         subprocess.run(['docker','rm','--force',CONTAINER],stdout=subprocess.DEVNULL,check=True)
         container_created=False
     env={'DB_URL':'jdbc:mariadb://db:3306/'+DATABASE,'DB_USERNAME':DBUSER,'DB_PASSWORD':SECRET,
-        'JWT_SECRET':base64.b64encode(secrets.token_bytes(32)).decode(),'WORKER_ENABLED':'true','WORKER_TOKEN':SECRET,
+        'JWT_SECRET':base64.b64encode(secrets.token_bytes(32)).decode(),'WORKER_ENABLED':str(enabled).lower(),'WORKER_TOKEN':SECRET,
+        'PASTE_TEST_FORBID_LLM':str(forbid_llm).lower(),
         'WORKER_TEST_LLM':str(llm).lower(),'OPENAI_API_KEY':'','OPENAI_MODEL':'',
         'SERVER_PORT':'8080','LOGGING_LEVEL_ROOT':'ERROR','SPRING_MAIN_BANNER_MODE':'off'}
     envfile=TEMP/'server.env'

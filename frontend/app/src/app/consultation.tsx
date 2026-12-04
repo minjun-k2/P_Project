@@ -177,6 +177,7 @@ export default function ConsultationScreen() {
       </View>
     </KeyboardAvoidingView>
     <HistoryPanel visible={menu} selectedId={sessionId} onClose={() => setMenu(false)} onNew={newConversation} onSelect={openSaved}
+      onPaste={() => { setMenu(false); Keyboard.dismiss(); router.push('./paste'); }}
       onSettings={() => { setMenu(false); Keyboard.dismiss(); router.push('./settings'); }} onLogout={() => { void logout(); }} loggingOut={loggingOut} />
     <Modal visible={detail !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetail(null)}>
       <SafeAreaView style={styles.safe}>
