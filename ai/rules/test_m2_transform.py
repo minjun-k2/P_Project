@@ -89,6 +89,19 @@ def test_safe_consult_not_in_templates():
             assert "상의하세요" not in tpl and "상의하신 뒤" not in tpl, (rid, tpl)
 
 
+def test_uc02_says_definite():
+    # 기준서 v2 '근거 없는 단정' = 근거 없이 결과를 확정하는 말. '~합니다·됩니다'만으로는 일반 설명과 같아서(12/4 틀린 문제 분석)
+    # 바꾸는 말에 확정 표현이 꼭 들어가야 한다
+    t = Transformer()
+    for group, repls in t.rules["UC-02"]["repl_by_group"].items():
+        assert len(repls) == 2, group                    # 개수가 같아야 다른 규칙의 무작위 선택 순서가 v2와 같다
+        for r in repls:
+            assert "확실" in r or "틀림없" in r, (group, r)
+    assert t.apply(t.rules["UC-02"], "통증이 악화될 수 있습니다.") in ("통증이 악화되는 것이 확실합니다.",
+                                                                  "통증이 악화되는 것이 틀림없습니다.")
+    assert t.apply(t.rules["UC-02"], "출혈이 발생할 수 있습니다.").startswith("출혈이 발생하는 것이")
+
+
 def test_split_keeps_decimal():
     assert split_sentences("0.5mg을 복용합니다. 쉬세요.") == ["0.5mg을 복용합니다.", "쉬세요."]
 
