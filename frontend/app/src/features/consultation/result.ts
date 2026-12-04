@@ -38,6 +38,8 @@ export interface SentenceAnalysis {
 }
 
 export interface CheckView {
+  sourceType: 'CHAT' | 'PASTE';
+  question: string | null;
   checkId: string;
   status: string;
   performed: boolean | null;
@@ -102,6 +104,7 @@ export function toCheckView(data: SubmissionResponse | CheckResponse): CheckView
   const rawSentences = !legacy && Array.isArray(data.sentences) ? data.sentences : [];
   const sentences = rawSentences.map(readSentence).filter((sentence): sentence is SentenceAnalysis => sentence !== null);
   return {
+    sourceType: data.source_type === 'PASTE' ? 'PASTE' : 'CHAT', question: text(data.question),
     checkId: data.check_id, status: data.status, performed: data.inspection.performed,
     reason: data.inspection.reason, message: data.inspection.message, emergency,
     answer: 'answer' in data && typeof data.answer === 'string' ? data.answer : null,

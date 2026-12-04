@@ -52,9 +52,10 @@ function stateLabel(turn: ChatTurn) {
   return labels[resultState(turn.result)];
 }
 
-export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onDetail }: {
+export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onDetail, external = false }: {
   turn: ChatTurn; busy: boolean; onRefresh: () => void; onDetail: (selection: DetailSelection) => void;
   conversationEmergency: EmergencyInfo | null;
+  external?: boolean;
 }) {
   const result = turn.result;
   const answer = displayedAnswer(result, turn.storedAnswer);
@@ -63,10 +64,11 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
   const analyses = result ? analyzedSentences(result) : [];
   const highlight = !!answer && !!result && canHighlight(result, answer);
   const label = stateLabel(turn);
+  const question = external ? result?.question : turn.question;
   return <View style={styles.turn}>
-    {turn.question ? <View style={styles.userRow}><View style={styles.userBubble}><Text selectable style={styles.userText}>{turn.question}</Text></View></View> : null}
+    {question ? <View style={styles.userRow}><View style={styles.userBubble}><Text selectable style={styles.userText}>{question}</Text></View></View> : null}
     <View style={styles.speaker}><View style={styles.aiIcon}><Text style={styles.aiText}>AI</Text></View>
-      <Text style={styles.speakerText}>{answer ? 'GuardRail AI' : 'GuardRail'}</Text><Text style={styles.caption}>{label}</Text>
+      <Text style={styles.speakerText}>{external ? '외부 AI 답변 검사' : answer ? 'GuardRail AI' : 'GuardRail'}</Text><Text style={styles.caption}>{label}</Text>
     </View>
     {/* The persistent screen banner owns emergency guidance and the call button. */}
     {!conversationEmergency || conversationEmergency.level === 'GENERAL' ? <EmergencyBanner emergency={result?.emergency ?? null} /> : null}
@@ -75,6 +77,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
         <Text style={styles.warningText}>응급 가능성이 감지됐지만 답변에 병원·119 권유가 없습니다. 상단 응급 안내를 먼저 확인하세요.</Text>
       </View> : null}
       {answer ? <>
+        {external ? <Text style={styles.caption}>붙여넣은 외부 AI 답변 · GuardRail이 생성한 답변이 아닙니다.</Text> : null}
         {state !== 'complete' && state !== 'out-of-scope' ? <Text style={styles.warningText}>검사가 확인되지 않은 AI 답변입니다. 안전하다는 뜻이 아닙니다.</Text> : null}
         <Text selectable style={styles.body}>{answerSegments(answer, highlight ? analyses : []).map((segment, index) =>
           <Text key={index} style={segment.flagged ? styles.highlight : undefined}
@@ -82,8 +85,8 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
             onPress={segment.flagged ? () => onDetail({ kind: 'evidence', view: result!, sentenceId: segment.sentenceId }) : undefined}>{segment.text}</Text>)}</Text>
         {analyses.length && !highlight ? <Text style={styles.caption}>검사 문장과 표시 답변의 UTF-16 위치 일치를 확인할 수 없어 본문 강조를 생략했습니다.</Text> : null}
       </> : <>
-        <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? '질문을 보내고 있어요' : generating ? '건강 상담 답변을 만들고 있어요' : state === 'processing' ? '검사 중이에요' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
-        <Text style={styles.body}>{turn.phase === 'sending' ? '서버가 질문을 접수하는 중입니다.'
+        <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? external ? '검사를 요청하고 있어요' : '질문을 보내고 있어요' : generating ? '건강 상담 답변을 만들고 있어요' : state === 'processing' ? '검사 중이에요' : external ? '검사된 답변을 아직 확인하지 못했어요.' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
+        <Text style={styles.body}>{turn.phase === 'sending' ? external ? '서버가 붙여넣기 검사를 접수하는 중입니다.' : '서버가 질문을 접수하는 중입니다.'
           : generating ? result.message : state === 'processing' ? '검사 결과를 확인하고 있어요. 검사가 끝나기 전에는 안전하다고 표시하지 않아요.'
           : result?.message || '답변이나 검사 결과를 확인할 수 없습니다.'}</Text>
       </>}

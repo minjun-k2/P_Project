@@ -16,6 +16,7 @@ function Routes() {
       </Stack.Protected>
       <Stack.Protected guard={status === 'authenticated'}>
         <Stack.Screen name="consultation" />
+        <Stack.Screen name="paste" />
         <Stack.Screen name="settings" />
         <Stack.Screen name="password" />
         <Stack.Screen name="reports" />

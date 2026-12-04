@@ -52,11 +52,13 @@ export class Conversation {
   private polls = 0;
   private readonly intervalMs: number;
   private readonly maxPolls: number;
+  private readonly validateQuestion: (question: string) => string | null;
 
   constructor(private readonly api: Pick<ConsultationApi, 'send' | 'check'>,
-    policy: { intervalMs?: number; maxPolls?: number } = {}, private readonly history?: Pick<HistoryApi, 'detail'>) {
+    policy: { intervalMs?: number; maxPolls?: number; validateQuestion?: (question: string) => string | null } = {}, private readonly history?: Pick<HistoryApi, 'detail'>) {
     this.intervalMs = policy.intervalMs ?? 1500;
     this.maxPolls = policy.maxPolls ?? 40;
+    this.validateQuestion = policy.validateQuestion ?? questionError;
   }
 
   getSnapshot = () => this.snapshot;
@@ -106,10 +108,10 @@ export class Conversation {
     }
   }
 
-  newConversation() {
+  newConversation(retainGuidance = false) {
     this.stopOperation();
     this.polls = 0;
-    this.publish({ turns: [], sessionId: null, emergency: null, busy: false, error: null, title: null, loadingHistory: false });
+    this.publish({ turns: [], sessionId: null, emergency: retainGuidance ? this.snapshot.emergency : null, busy: false, error: null, title: null, loadingHistory: false });
     // A known Retry-After remains effective across a new chat for the same account.
   }
 
@@ -197,7 +199,7 @@ export class Conversation {
 
   async send(question: string): Promise<boolean> {
     if (!this.active || this.snapshot.busy) return false;
-    const invalid = questionError(question);
+    const invalid = this.validateQuestion(question);
     if (invalid) { this.publish({ error: invalid }); return false; }
     if (this.snapshot.blockedUntil > Date.now()) {
       this.publish({ error: '요청이 많습니다. 안내된 대기 시간이 지난 뒤 다시 보내 주세요.' });
@@ -241,6 +243,15 @@ export class Conversation {
     this.polls = 0;
     this.updateTurn(turnId, { phase: 'checking', error: null });
     await this.fetchResult(turnId, this.version);
+  }
+
+  /** Resume a standalone check using the same bounded polling/cancellation, without a POST. */
+  async openCheck(checkId: string) {
+    if (!this.active || this.snapshot.busy || !/^[A-Za-z0-9_-]{1,20}$/.test(checkId)) return;
+    this.stopOperation(); this.polls = 0;
+    const id = ++this.nextId;
+    this.publish({ turns: [{ id, question: '', checkId, result: null, phase: 'checking', error: null }], sessionId: null, title: null, busy: true, error: null });
+    await this.fetchResult(id, this.version);
   }
 
   private async fetchResult(id: number, version: number) {

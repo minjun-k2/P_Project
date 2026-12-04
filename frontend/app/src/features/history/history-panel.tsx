@@ -9,9 +9,10 @@ import { Button, Field, Message } from '@/components/ui';
 import { HistoryStore, historySection, searchLoaded } from '@/features/history/history-store';
 import { colors, fontSize, radius, space } from '@/theme/tokens';
 
-export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, onSettings, onLogout, loggingOut }: {
+export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, onSettings, onLogout, loggingOut, onPaste }: {
   visible: boolean; selectedId: number | null; onClose: () => void; onNew: () => void;
   onSelect: (row: SavedSession) => void; onSettings: () => void; onLogout: () => void; loggingOut: boolean;
+  onPaste: () => void;
 }) {
   const { session, user } = useAuth();
   const [store] = useState(() => new HistoryStore(new HistoryApi(session)));
@@ -52,6 +53,7 @@ export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, on
         </View>
         <View style={styles.top}>
           <Button title="＋ 새 상담" onPress={onNew} disabled={state.mutating || loggingOut} />
+          <Button title="다른 AI 답변 검사" secondary onPress={onPaste} disabled={state.mutating || loggingOut} />
           <View style={styles.search}>
             <Text style={styles.searchIcon}>⌕</Text>
             <TextInput accessibilityLabel="불러온 기록의 제목 검색" placeholder="불러온 기록의 제목 검색" placeholderTextColor={colors.muted}

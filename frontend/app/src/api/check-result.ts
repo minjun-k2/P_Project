@@ -22,6 +22,9 @@ export interface PublicSentence {
 }
 
 export interface CheckResultFields {
+  source_type?: 'CHAT' | 'PASTE';
+  source_ai?: string | null;
+  question?: string | null;
   // Optional for legacy checks and the worker-disabled submission response.
   answer?: string | null;
   scope?: 'IN' | 'OUT' | null;

@@ -50,6 +50,32 @@ public class WorkerTaskService {
         return active() && jdbc.queryForObject("SELECT COUNT(*) FROM CHECK_REQUEST WHERE USER_ID=? AND RULE_HIT IS NOT NULL AND STATUS='RUNNING'",Integer.class,owner)>0;
     }
 
+    /** Called once under the owning account lock. External answers never enter LLM generation. */
+    public void startPaste(String id,long owner,boolean save,kr.gachon.guardrail.paste.PastePreprocessor.Input input) {
+        lockRequest(id);
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM CHECK_TASK WHERE CHECK_ID=?",Integer.class,id)!=0)
+            throw new ApiException(ApiError.WORKER_STALE);
+        String reason=!input.forward()?"MASKING_FAILED":!active()?"WORKER_NOT_CONNECTED":input.question()==null?"QUESTIONLESS_WORKER_UNSUPPORTED":"WORKER_PENDING";
+        boolean queue="WORKER_PENDING".equals(reason);
+        if(queue) {
+            synchronized(texts) {
+                texts.entrySet().removeIf(e -> e.getValue().expires<System.currentTimeMillis());
+                if(texts.size()>=256) throw new ApiException(ApiError.RATE_LIMIT);
+                texts.put(id,new VolatileText(owner,input.question(),input.answer(),System.currentTimeMillis()+300_000));
+            }
+            afterRollback(() -> texts.remove(id));
+        }
+        var meta=json.createObjectNode().put("producer",PRODUCER).put("reason",reason).put("ephemeral",!save);
+        var rules=meta.putArray("rule_ids"); input.emergency().ruleIds().forEach(rules::add);
+        if(input.question()!=null) insertPasteTask(id,"TRIAGE",queue,save?Map.of("question",input.question()):null,meta);
+        insertPasteTask(id,"ANSWER",queue,save && queue?Map.of("question",input.question(),"answer",input.answer()):null,meta);
+        jdbc.update("UPDATE CHECK_REQUEST SET STATUS=?,COMPLETED_AT=? WHERE CHECK_ID=?",queue?"RUNNING":"FAILED",queue?null:now(),id);
+    }
+    private void insertPasteTask(String id,String type,boolean queue,Object payload,JsonNode meta) {
+        jdbc.update("INSERT INTO CHECK_TASK(CHECK_ID,TASK_TYPE,STATUS,PAYLOAD,RESULT_META,ATTEMPTS,CREATED_AT) VALUES(?,?,?,?,?,0,?)",
+                id,type,queue?"QUEUED":"FAILED",queue && payload!=null?encode(payload):null,encode(meta),now());
+    }
+
     /** Caller already holds the account transaction. Private input is never persisted without consent. */
     public void start(String id,long owner,boolean save,String masked,boolean ruleHit) {
         synchronized(texts) {
@@ -292,21 +318,27 @@ public class WorkerTaskService {
         var value=texts.get(id); return value!=null && value.expires>System.currentTimeMillis()?value:null;
     }
     public String transientAnswer(String id,long owner) { var value=volatileText(id); return value!=null && value.owner==owner?value.answer:null; }
+    public String transientQuestion(String id,long owner) { var value=volatileText(id); return value!=null && value.owner==owner?value.question:null; }
     private void trim(String id) {
         var value=volatileText(id); if(value==null) return;
         if(jdbc.queryForObject("SELECT COUNT(*) FROM CHECK_TASK WHERE CHECK_ID=? AND STATUS IN ('QUEUED','LEASED')",Integer.class,id)>0) return;
         var meta=jdbc.queryForList("SELECT RESULT_META FROM CHECK_TASK WHERE CHECK_ID=? AND TASK_TYPE='TRIAGE'",String.class,id);
         if(!meta.isEmpty() && "PENDING".equals(object(meta.get(0)).path("llm_state").asText())) return;
-        texts.computeIfPresent(id,(k,v) -> v.answer==null?null:new VolatileText(v.owner,null,v.answer,v.expires));
+        texts.computeIfPresent(id,(k,v) -> v.answer==null?null:new VolatileText(v.owner,
+                "PASTE".equals(jdbc.queryForObject("SELECT SOURCE_TYPE FROM CHECK_REQUEST WHERE CHECK_ID=?",String.class,id))?v.question:null,v.answer,v.expires));
     }
     public void clearUser(long owner) { afterCommit(() -> texts.entrySet().removeIf(e -> e.getValue().owner==owner)); }
+    public void clearCheck(String id) { afterCommit(() -> texts.remove(id)); }
     public void clearHistory(long owner,Long session) {
-        if(session==null) { clearUser(owner); return; }
+        if(session==null) {
+            var ids=jdbc.queryForList("SELECT CHECK_ID FROM CHECK_REQUEST WHERE USER_ID=? AND SOURCE_TYPE='CHAT'",String.class,owner);
+            afterCommit(() -> ids.forEach(texts::remove)); return;
+        }
         var ids=jdbc.queryForList("SELECT r.CHECK_ID FROM CHECK_REQUEST r JOIN CONSULT_MESSAGE m ON m.MESSAGE_ID=r.MESSAGE_ID WHERE r.USER_ID=? AND m.SESSION_ID=?",String.class,owner,session);
         afterCommit(() -> ids.forEach(texts::remove));
     }
     public void cancelUnsaved(long owner) {
-        var ids=jdbc.queryForList("SELECT CHECK_ID FROM CHECK_REQUEST WHERE USER_ID=? AND MESSAGE_ID IS NULL AND RULE_HIT IS NOT NULL ORDER BY CHECK_ID FOR UPDATE",String.class,owner);
+        var ids=jdbc.queryForList("SELECT CHECK_ID FROM CHECK_REQUEST WHERE USER_ID=? AND SOURCE_TYPE='CHAT' AND MESSAGE_ID IS NULL AND RULE_HIT IS NOT NULL ORDER BY CHECK_ID FOR UPDATE",String.class,owner);
         for(String id:ids) {
             jdbc.update("UPDATE CHECK_TASK SET STATUS=IF(STATUS IN ('QUEUED','LEASED'),'FAILED',STATUS),PAYLOAD=NULL,LEASED_AT=NULL WHERE CHECK_ID=?",id);
             jdbc.update("UPDATE CHECK_REQUEST SET USER_ID=NULL,QUESTION_MASKED=NULL,ANSWER_MASKED=NULL,STATUS=IF(STATUS='RUNNING','FAILED',STATUS),COMPLETED_AT=COALESCE(COMPLETED_AT,?) WHERE CHECK_ID=?",now(),id);

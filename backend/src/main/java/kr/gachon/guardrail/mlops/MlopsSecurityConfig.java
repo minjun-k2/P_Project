@@ -1,9 +1,13 @@
 package kr.gachon.guardrail.mlops;
 
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
@@ -73,11 +77,28 @@ public class MlopsSecurityConfig {
             String role = worker.accepts(key) ? "ROLE_WORKER" : mlops.acceptsTraining(key) ? "ROLE_TRAINER" : null;
             if (role == null) { errors.write(r, ApiError.WORKER_KEY); return; }
             if (q.getContentLengthLong() > MAX_BODY) { errors.write(r, ApiError.WORKER_SIZE); return; }
+            HttpServletRequest request = q;
+            if ("POST".equals(q.getMethod())) {
+                // Content-Length is absent for chunked requests. Bound the bytes actually read too.
+                byte[] body = q.getInputStream().readNBytes((int) MAX_BODY + 1);
+                if (body.length > MAX_BODY) { errors.write(r, ApiError.WORKER_SIZE); return; }
+                request = new HttpServletRequestWrapper(q) {
+                    @Override public ServletInputStream getInputStream() {
+                        var input = new ByteArrayInputStream(body);
+                        return new ServletInputStream() {
+                            @Override public int read() { return input.read(); }
+                            @Override public boolean isFinished() { return input.available() == 0; }
+                            @Override public boolean isReady() { return true; }
+                            @Override public void setReadListener(ReadListener listener) { throw new UnsupportedOperationException(); }
+                        };
+                    }
+                };
+            }
             var context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(new UsernamePasswordAuthenticationToken("internal-" + role.substring(5).toLowerCase(),
                     null, List.of(new SimpleGrantedAuthority(role))));
             SecurityContextHolder.setContext(context);
-            try { chain.doFilter(q, r); } finally { SecurityContextHolder.clearContext(); }
+            try { chain.doFilter(request, r); } finally { SecurityContextHolder.clearContext(); }
         }
     }
 }

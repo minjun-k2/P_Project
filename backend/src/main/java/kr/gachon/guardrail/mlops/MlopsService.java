@@ -178,6 +178,8 @@ public class MlopsService {
         JsonNode items = b.path("items");
         require(items.isArray() && items.size() >= 1 && items.size() <= 1000);
         return tx.execute(s -> {
+            // Serialize uploads with promotion and other uploads of this index.
+            jdbc.queryForList("SELECT VERSION_ID FROM MODEL_VERSION WHERE VERSION_ID=? FOR UPDATE", versionId);
             var row = versionRow(versionId);
             require("IDX".equals(row.get("MODEL_NAME")) && !"ARCHIVED".equals(row.get("STATUS")));
             long user = adminUser(operator);
@@ -192,7 +194,7 @@ public class MlopsService {
                 String disease = it.hasNonNull("disease") && !it.path("disease").asText().isBlank() ? text(it, "disease", 50) : null;
                 String show = it.path("show_text").asBoolean(false) ? "Y" : "N";
                 long doc = docs.computeIfAbsent(type, t -> evidenceDocument(versionId, t, (String) row.get("ARTIFACT_PATH"), user));
-                var existing = jdbc.queryForList("SELECT DOC_ID FROM EVIDENCE_DOC WHERE EVIDENCE_ID=? FOR UPDATE", eid);
+                var existing = jdbc.queryForList("SELECT * FROM EVIDENCE_DOC WHERE EVIDENCE_ID=? FOR UPDATE", eid);
                 if (existing.isEmpty()) {
                     jdbc.update("INSERT INTO EVIDENCE_DOC(EVIDENCE_ID,DOC_ID,PARA_TEXT,SOURCE,DISEASE,SHOW_TEXT,DATA_VERSION,CREATED_AT) VALUES(?,?,?,?,?,?,?,?)",
                             eid, doc, para, source, disease, show, dataVersion, now());
@@ -201,8 +203,15 @@ public class MlopsService {
                     long owner = ((Number) existing.get(0).get("DOC_ID")).longValue();
                     Long ownerVersion = jdbc.queryForObject("SELECT INDEXED_VERSION_ID FROM EVIDENCE_DOCUMENT WHERE DOCUMENT_ID=?", Long.class, owner);
                     if (!Long.valueOf(versionId).equals(ownerVersion)) throw new ApiException(ApiError.MLOPS_EVIDENCE_CONFLICT);
-                    jdbc.update("UPDATE EVIDENCE_DOC SET DOC_ID=?,PARA_TEXT=?,SOURCE=?,DISEASE=?,SHOW_TEXT=?,DATA_VERSION=? WHERE EVIDENCE_ID=?",
-                            doc, para, source, disease, show, dataVersion, eid);
+                    // Public check history joins these rows. Only an identical retry is safe;
+                    // revised content/permissions require a new index and a new evidence ID.
+                    var previous = existing.get(0);
+                    if (owner != doc || !Objects.equals(previous.get("PARA_TEXT"), para)
+                            || !Objects.equals(previous.get("SOURCE"), source)
+                            || !Objects.equals(previous.get("DISEASE"), disease)
+                            || !Objects.equals(previous.get("SHOW_TEXT"), show)
+                            || !Objects.equals(previous.get("DATA_VERSION"), dataVersion))
+                        throw new ApiException(ApiError.MLOPS_EVIDENCE_CONFLICT);
                     updated++;
                 }
             }

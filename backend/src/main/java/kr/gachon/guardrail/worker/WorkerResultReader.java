@@ -24,7 +24,8 @@ public class WorkerResultReader {
         var stages=jdbc.queryForList("SELECT TASK_TYPE,STATUS,RESULT_META FROM CHECK_TASK WHERE CHECK_ID=? ORDER BY TASK_ID",id);
         Map<String,Object> triage=null,answerTask=null;
         for(var stage:stages) if("TRIAGE".equals(stage.get("TASK_TYPE"))) triage=stage; else if("ANSWER".equals(stage.get("TASK_TYPE"))) answerTask=stage;
-        JsonNode meta=triage==null?json.nullNode():node(triage.get("RESULT_META"));
+        boolean paste="PASTE".equals(row.get("SOURCE_TYPE"));
+        JsonNode meta=triage!=null?node(triage.get("RESULT_META")):answerTask!=null?node(answerTask.get("RESULT_META")):json.nullNode();
         var rules=new HashSet<String>(); meta.path("rule_ids").forEach(rule -> rules.add(rule.asText()));
         var emergency=new LinkedHashMap<>(CheckProcessingService.emergency(new EmergencyAssessment(
                 EmergencyLevel.valueOf((String)row.get("EMERGENCY_LEVEL")),rules)));
@@ -52,15 +53,26 @@ public class WorkerResultReader {
             if(triage!=null && "FAILED".equals(triage.get("STATUS")))
                 message+=" 응급 모델 검사는 완료하지 못했으므로 응급 단어 안내만 제공할 수 있습니다.";
         } else {
-            reason=answerTask==null && (triage==null || !"FAILED".equals(triage.get("STATUS")))
+            reason=paste?meta.path("reason").asText("WORKER_FAILED"):answerTask==null && (triage==null || !"FAILED".equals(triage.get("STATUS")))
                     ?meta.path("llm_reason").asText("ANSWER_UNAVAILABLE"):"WORKER_FAILED";
+            if(paste && !Set.of("MASKING_FAILED","WORKER_NOT_CONNECTED","QUESTIONLESS_WORKER_UNSUPPORTED").contains(reason)) reason="WORKER_FAILED";
             message="WORKER_FAILED".equals(reason)?"자체 검사를 완료하지 못했습니다. 안전한 답변을 의미하지 않습니다.":"답변이 없어 문장 검사를 수행하지 못했습니다. 도착한 M1 결과와 응급 안내는 유지됩니다.";
+            if(paste) message=switch(reason) {
+                case "MASKING_FAILED" -> "개인정보 가림에 실패하여 입력 저장과 워커 전달을 차단했습니다.";
+                case "WORKER_NOT_CONNECTED" -> "AI 검사 워커가 비활성화되어 붙여넣은 답변을 검사하지 않았습니다.";
+                case "QUESTIONLESS_WORKER_UNSUPPORTED" -> "현재 워커는 질문 없는 검사를 지원하지 않습니다. 응급 단어 안내만 제공하며, 모델 검사를 받으려면 원래 질문도 입력해 주세요.";
+                default -> "붙여넣은 답변의 검사를 완료하지 못했습니다. 안전 판정이 아니며 응급 안내는 계속 유효합니다.";
+            };
             performed=false;
         }
         if(!done && answer!=null) message="개발용 미검사 답변입니다. "+message;
         var response=new LinkedHashMap<String,Object>();
         response.put("status",state); response.put("final_grade",null); response.put("department",null);
         response.put("answer",answer); response.put("emergency",emergency); response.put("scope",scope);
+        if(paste) {
+            response.put("source_type","PASTE"); response.put("source_ai",row.get("SOURCE_AI"));
+            response.put("question",row.get("QUESTION_MASKED") instanceof String q?q:tasks.transientQuestion(id,owner));
+        }
         response.put("care_advice",row.get("CARE_ADVICE")==null?null:WorkerTaskService.truth(row.get("CARE_ADVICE")));
         response.put("combined_flag",row.get("COMBINED_FLAG")==null?null:WorkerTaskService.truth(row.get("COMBINED_FLAG")));
         response.put("thresholds",node(row.get("RISK_THRESHOLDS")));

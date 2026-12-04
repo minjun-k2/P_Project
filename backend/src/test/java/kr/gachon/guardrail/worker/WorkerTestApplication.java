@@ -28,6 +28,11 @@ public class WorkerTestApplication {
                     8192,1024,1,3,false,environment);
             return new OpenAiClient(settings,json) {
                 @Override public Reply generate(List<Message> conversation) {
+                    if(Boolean.parseBoolean(System.getenv("PASTE_TEST_FORBID_LLM"))) {
+                        try { java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/guardrail-llm-called"),"called"); }
+                        catch(java.io.IOException ignored) { throw new AssertionError("LLM sentinel failed"); }
+                        throw new AssertionError("Paste checks must never call an LLM");
+                    }
                     try { Thread.sleep(250); }
                     catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new Failure("LLM_INTERRUPTED"); }
                     // Synthetic non-medical text, intentionally includes a supplementary Unicode character.
