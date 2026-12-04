@@ -11,6 +11,8 @@ from typing import Dict, Optional
 
 from . import __version__, display, engines, logs
 from .client import ApiClient, AuthError, StaleTask, Unreachable, UploadFailed
+from .status import Heartbeat
+from .versions import VersionWatcher
 from .config import Config
 
 # 엔진이 예외를 내면 서버에 실패로 알리는 코드 (8.4절)
@@ -19,10 +21,13 @@ FAIL_CODE = {"TRIAGE": "710",   # 모델 오류 → 서버는 응급 단어 규�
 
 
 class Worker:
-    def __init__(self, cfg: Config, client: Optional[ApiClient] = None, engine=None):
+    def __init__(self, cfg: Config, client: Optional[ApiClient] = None, engine=None,
+                 watcher: Optional[VersionWatcher] = None, heartbeat: Optional[Heartbeat] = None):
         self.cfg = cfg
         self.client = client or ApiClient(cfg)
-        self.engine = engine or engines.load(cfg.engine, cfg)
+        self.watcher = watcher
+        self.heartbeat = heartbeat
+        self.engine = engine or engines.load(cfg.engine, watcher.cfg if watcher else cfg)
         self._stop = False
         self.done = 0
 
@@ -59,17 +64,31 @@ class Worker:
             code = FAIL_CODE.get(ttype, "943")
             logs.error("판정 실패", int(code), task=tid, type=ttype, err=type(e).__name__)
             return {"worker_id": self.cfg.worker_id, "error_code": code, "message": type(e).__name__}
+        if self.watcher is not None:   # 모델 폴더의 version_id(등록 전 0) 대신 서버 운영 버전 번호
+            body["model_versions"] = self.watcher.versions(body["model_versions"])
         ms = int((time.perf_counter() - t0) * 1000)
         body["latency_ms"] = ms
         logs.info("판정 완료", task=tid, type=ttype, engine=self.engine.name, ms=ms, **kv)
         return body
+
+    def versions(self) -> Dict[str, int]:
+        """지금 쓰는 모델 버전 {M1, M2, IDX} (서버 운영 버전 번호가 있으면 그것)"""
+        mv = self.engine.model_versions()
+        flat = {**mv.get("triage", {}), **mv.get("answer", {})}
+        return self.watcher.versions(flat) if self.watcher is not None else flat
 
     # ---------------------------------------------------------------- 반복
     def run(self, max_tasks: Optional[int] = None) -> int:
         logs.info("워커 시작", worker=self.cfg.worker_id, engine=self.engine.name, version=__version__,
                   server=self.cfg.backend_url, types=self.cfg.types)
         backoff = min(1.0, self.cfg.max_backoff)
+        if self.watcher is not None and self.watcher.enabled and self.watcher.ids:
+            self.watcher.report()        # 시작할 때 읽은 운영 버전을 알린다 (교체 기록 RELOADED)
         while not self._stop and (max_tasks is None or self.done < max_tasks):
+            if self.watcher is not None and self.watcher.due():
+                self.watcher.check(self)  # 작업 사이에만 바꾸므로 처리 중인 작업은 예전 모델로 끝난다
+            if self.heartbeat is not None and self.heartbeat.due():
+                self.heartbeat.send(self.versions())
             try:
                 task = self.client.next_task()
             except Unreachable as e:
@@ -90,6 +109,8 @@ class Worker:
             try:
                 self.client.post_result(tid, body)
                 self.done += 1
+                if self.heartbeat is not None:
+                    self.heartbeat.task_done()
             except StaleTask:
                 logs.warn("이미 끝난 작업 - 결과 버림", 711, task=tid)
             except UploadFailed as e:
@@ -110,8 +131,11 @@ def main() -> None:
     logs.setup(cfg.log_dir, cfg.log_level)
     if not cfg.token:
         logs.warn("WORKER_TOKEN이 비어 있음 - 서버가 401을 돌려줄 수 있음", 701)
+    client = ApiClient(cfg)
+    watcher = VersionWatcher(cfg, client)
+    watcher.bootstrap()                  # 서버에 운영 버전이 있으면 그 폴더로 시작
     try:
-        w = Worker(cfg)
+        w = Worker(cfg, client=client, watcher=watcher, heartbeat=Heartbeat(cfg, client))
     except Exception as e:
         # 모델을 못 읽으면 작업을 가져가지 않고 멈춘다. 서버는 2초 뒤 응급 단어 규칙만으로 진행(710)하고
         # 답변은 '검사 대기'로 둔다 — 잘못된 엔진으로 '안전'을 내는 것보다 낫다

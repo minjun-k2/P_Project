@@ -77,8 +77,17 @@ class BaselineEngine(Engine):
         if thr is None:
             logs.warn("M1 meta.json에 즉시 119 기준값이 없음 - 0.5로 둠(검증셋에서 정해 넣을 것)", 704)
             thr = DEFAULT_119_THRESHOLD
-        self.m1_threshold = float(thr)
+        self.m1_eval_threshold = float(thr)                      # 검증셋 재현율 0.90 값 (평가 집계용)
+        alert_thr = float(getattr(cfg, "m1_alert_threshold", 0) or 0)
+        if alert_thr > 0:
+            # 화면 119 안내 기준은 평가 기준과 따로 둔다: 평소 질문 데이터 없이 배운 M1은 0.10이면
+            # 평소 건강 질문의 90%에 119를 띄운다(12/3 헬스케어 질문 5,132건). 서버는 이 alert 또는 응급 단어 규칙이면 119 안내
+            logs.info(f"화면 119 안내 기준값 {alert_thr} (meta 평가 기준값 {self.m1_eval_threshold})")
+            self.m1_threshold = alert_thr
+        else:
+            self.m1_threshold = self.m1_eval_threshold
         self.m2_rules, self.m2_version = self._load_keywords(cfg.m2_keywords)
+        self._init_m2(cfg)                                       # onnx 엔진: 미세조정 M2가 있으면 금지어 대신
         self.evidence = None
         if getattr(cfg, "index_dir", ""):
             from ..evidence import EvidenceIndex
@@ -93,6 +102,9 @@ class BaselineEngine(Engine):
             raise ModelLoadError(704, f"시험 추론 실패: {type(e).__name__}")
 
     m1_dir_hint = "export_m1_baseline.py 결과 폴더"
+
+    def _init_m2(self, cfg):
+        """기준선은 금지어 목록만 쓴다 (onnx 엔진이 미세조정 M2로 바꿈)"""
 
     def _init_m1(self, cfg):
         m = load_model_dir(cfg.m1_dir)

@@ -112,3 +112,23 @@ tr.click:hover td { background: #faf9fd; }
   .side { display: none; }
   main { padding: 16px; }
 }
+
+/* 운영 현황 */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+.tile.click { cursor: pointer; }
+.tile.click:hover { border-color: var(--line-strong); }
+.tile-value { font-size: 26px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.small { font-size: 12px; }
+.legend { display: flex; gap: 14px; font-size: 13px; color: var(--text); }
+.legend i, .tooltip i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.chart { position: relative; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .cross { stroke: var(--line-strong); stroke-width: 1; }
+.chart .axis { font-size: 11px; fill: var(--muted); }
+.chart .endlabel { font-size: 12px; fill: var(--text); }
+.chart .bar { fill: #8d8a97; }
+.tooltip { position: absolute; top: 8px; background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.7; pointer-events: none; white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(31, 29, 41, 0.1); }

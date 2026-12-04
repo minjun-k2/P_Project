@@ -4,6 +4,11 @@
 > 관리자 웹(`frontend/admin`)은 이 모양대로 만들어 두었고, 백엔드가 생기기 전에는 `npm run dev:mock`으로 같은 모양의 가짜 데이터로 돈다
 > (`src/api/mock.ts`가 이 문서의 동작 기준).
 > DB는 PR #16 스키마의 `MODEL_VERSION` · `VERSION_METRIC` · `DEPLOYMENT` · `TRAINING_JOB` · `JOB_EVENT`를 그대로 쓴다.
+>
+> **2026-12-03 구현됨**: 백엔드 `kr.gachon.guardrail.mlops`(이 문서의 경로·필드 그대로, 이형진 파일은 `SecurityConfig`의 관리자 경로 허용 줄과
+> `ApiError` 코드 4개만 추가). 학습 쪽·워커 쪽 내부 API와 사용법은 [`ai/mlops/README.md`](../../ai/mlops/README.md).
+> 아래 3절의 정할 것은 구현에서 이렇게 정했다: 오류 코드 951~954, SPLIT `promo`·`test`, 워커 알림은 상태 신호 대신
+> 워커가 `GET /internal/mlops/active-versions`를 15초마다 묻는 방식. 교체 기록 상태에 `SUPERSEDED`(워커 반영 전에 다음 교체가 들어옴)를 더함.
 
 ## 공통
 
@@ -105,6 +110,36 @@
 요청 `{"model_name":"M2","job_type":"RETRAIN","dataset":"ds-m2 v5","base_version_id":5,"reason":"…"}` → 응답 `{"job":{...}}`, 상태 `QUEUED`, `trigger_type=MANUAL`.
 
 학습 실행은 지금은 담당자가 Colab에서 한다(학과 서버가 생기면 학습 워커가 대기 작업을 가져감). 진행 보고·결과 버전 등록은 학습 쪽 내부 API(`/internal/training-jobs/...`, 학습용 내부 키)로 따로 정한다.
+
+## 2-4. 운영 현황 — `GET /api/admin/dashboard` (12/3 추가, 와이어프레임 A02)
+
+```json
+{"result_code":200,"result_msg":"OK",
+ "today":{"date":"2026-12-03","checks":28,"answered":27,"alert_rate":0.2857,"flagged_rate":0.1111,"out_scope_rate":0.4074,"failed_rate":0.0357},
+ "trend":[...최근 7일, 오래된 날부터, today와 같은 모양...],
+ "models":[{"model_name":"M1","version_id":1,"version_no":1,"metrics":{...},"activated_at":"…","deploy_status":"RELOADED"},{"model_name":"M2"}],
+ "workers":{"OK":1,"DELAYED":0,"DISCONNECTED":0},"reports_pending":0,"jobs_open":1,
+ "alerts":[{"code":"NO_ACTIVE_M2","message":"M2 운영 버전이 없습니다…","link":"/versions?model=M2"}],"generated_at":"…"}
+```
+
+- 등급(안전·주의·위험)을 쓰지 않으므로 '위험·주의 판정 비율' 대신 비율 넷(분모가 0이면 null):
+  `alert_rate` M1 결과가 있는 검사 중 119 안내 · `flagged_rate` 답변 검사가 끝난 것 중 위험 문장·결합 경고가 있는 답변 ·
+  `out_scope_rate` 검사 범위 밖 · `failed_rate` 검사 요청 중 실패(답변 없음 등)
+- 경보: 정상 워커 없음, 운영 버전 없음(모델별), 교체가 워커에 아직 반영 안 됨, 워커 재로드 실패. 지표 기준을 넘으면 재학습 자동 등록은 확장 1
+- 검수 대기 신고 = `REPORT` 중 `REPORT_REVIEW`가 없는 것
+
+## 2-5. 워커 상태 — `GET /api/admin/workers` (12/3 추가, 와이어프레임 A14)
+
+`{"items":[{"worker_id","host","state":"OK|DELAYED|DISCONNECTED","seconds_ago","last_heartbeat_at","versions":{"M1":{"version_id","version_no","status"}},"mem_used_mb","tasks_per_min","last_reload"}],"thresholds":{"ok_sec":45,"down_sec":120}}`.
+워커가 15초마다 `POST /internal/mlops/heartbeat`로 신호를 보낸다(`ai/mlops/README.md`).
+
+## 2-6. 근거 문서 — `/api/admin/evidence-documents` (12/3 추가, 와이어프레임 A15)
+
+- `GET` → `{"items":[{"document_id","source_type","source_name","source_year","paragraphs","status":"PENDING|INDEXED","indexed_version":{"version_id","version_no","status"},"created_by","created_at"}],"active_index","open_reindex_job","source_types"}`
+- `POST` `{"source_type":"진료지침","source_name":"…","source_year":"2026","text":"…"}` → `{"document":{…}}`. 유형은 의료진답변·의학지식·법정응급증상·진료지침·기타, 글 1MB·2,000문단까지(빈 줄로 나눔, 10자 미만 제외)
+- `DELETE /{documentId}` 색인 대기 문서만(409 · 955), 진행 중인 재색인에 담긴 문서는 못 지움(409 · 956)
+- `POST /reindex` `{"reason":"…"}` → `{"job":{…}}` IDX REINDEX 작업(PARAMS.documents에 색인 대기 문서 번호). 진행 중인 재색인이 있으면 409 · 956
+- 설계서의 서명 URL·Cloud Storage 업로드 대신 글을 본문으로 받는다(연동 전). 흐름은 `ai/mlops/README.md` '근거 문서 추가 → 재색인'
 
 ## 3. 정할 것 (이형진 확인)
 

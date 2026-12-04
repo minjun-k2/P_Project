@@ -42,6 +42,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/consultations", "/api/consultations/{sessionId}", "/api/checks/{checkId}").hasRole("USER")
                         .requestMatchers(HttpMethod.PUT, "/api/consultations/{sessionId}").hasRole("USER")
                         .requestMatchers(HttpMethod.DELETE, "/api/consultations", "/api/consultations/{sessionId}").hasRole("USER")
+                        // MLOps 관리자 화면 (mlops 패키지). 나머지 관리자 기능은 구현 전까지 막아 둔다
+                        .requestMatchers(HttpMethod.GET, "/api/admin/model-versions", "/api/admin/model-versions/{versionId}",
+                                "/api/admin/training-jobs", "/api/admin/training-jobs/{jobId}", "/api/admin/workers",
+                                "/api/admin/dashboard", "/api/admin/evidence-documents").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/model-versions/{versionId}/promotion",
+                                "/api/admin/models/{model}/rollback", "/api/admin/training-jobs",
+                                "/api/admin/evidence-documents", "/api/admin/evidence-documents/reindex").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/admin/evidence-documents/{documentId}").hasRole("ADMIN")
                         // Role boundaries are declared, but these features remain disabled until implemented.
                         .requestMatchers("/api/admin/**").access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasRole("ADMIN"),
