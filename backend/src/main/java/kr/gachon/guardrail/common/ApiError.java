@@ -18,7 +18,7 @@ public enum ApiError {
     WORKER_BUSY(503, 708, "내부 API 일시 사용 불가"),
     MLOPS_NOT_PROMOTABLE(409, 951, "교체할 수 없는 버전 (시험 통과 대기 버전만 가능)"),
     MLOPS_NO_ROLLBACK(409, 952, "되돌릴 직전 운영 버전이 없음"),
-    MLOPS_EVIDENCE_CONFLICT(409, 953, "다른 색인 버전에 이미 있는 근거 ID"),
+    MLOPS_EVIDENCE_CONFLICT(409, 953, "이미 등록된 근거 ID와 버전 또는 내용이 충돌함"),
     MLOPS_JOB_CLOSED(409, 954, "이미 끝난 재학습 작업"),
     MLOPS_DOC_NOT_PENDING(409, 955, "색인 대기 문서만 지울 수 있음"),
     MLOPS_REINDEX_OPEN(409, 956, "진행 중인 재색인 작업이 있음"),
