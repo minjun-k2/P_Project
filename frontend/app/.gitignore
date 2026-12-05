@@ -41,3 +41,11 @@ example
 # generated native folders
 /ios
 /android
+
+# APK artifacts, signing material and local EAS archive inspection
+*.apk
+*.aab
+*.keystore
+credentials.json
+eas-archive/
+.eas-archive/

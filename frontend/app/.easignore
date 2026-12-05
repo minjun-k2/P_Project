@@ -1,0 +1,42 @@
+# Effective only with the app-only No VCS workflow in scripts/eas.cjs.
+# EAS otherwise reads ignore rules at the P_Project Git root.
+# This app has no dependencies on parent packages: upload only build inputs.
+/*
+!/.easignore
+!/.nvmrc
+!/app.json
+!/eas.json
+!/package.json
+!/package-lock.json
+!/metro.config.js
+!/tsconfig.json
+!/LICENSE
+!/src/
+!/src/**
+!/assets/
+!/assets/**
+!/scripts/
+!/scripts/**
+
+# Never re-include local environment files or signing credentials.
+**/.env
+**/.env.*
+**/.git
+**/.git/**
+**/node_modules/
+**/.expo/
+**/dist/
+**/build/
+**/coverage/
+**/*.log
+**/*.pem
+**/*.key
+**/*.jks
+**/*.keystore
+**/*.p8
+**/*.p12
+**/*.mobileprovision
+**/credentials.json
+**/google-services.json
+**/*.apk
+**/*.aab
