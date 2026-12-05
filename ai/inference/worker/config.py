@@ -44,6 +44,7 @@ class Config:
     data_dir: str = str(REPO_ROOT / "data")           # 운영 버전 폴더(artifact_path)를 찾는 기준 (등록 도구와 같음)
     version_check: float = 15.0                       # 운영 버전 확인 간격(초). 0이면 끄고 .env 폴더만 씀
     heartbeat: float = 15.0                           # 상태 신호 간격(초). 0이면 끔 (서버: 45초 넘으면 지연, 120초 넘으면 끊김)
+    answer_m1: bool = False                           # ANSWER에서 M1을 다시 돌렸으면 그 결과(emergency·M1 버전)도 올림. 백엔드가 받게 된 뒤 켬
 
     @classmethod
     def from_env(cls, env_file: str | None = None) -> "Config":
@@ -75,4 +76,5 @@ class Config:
         c.data_dir = _path(e("WORKER_DATA_DIR", c.data_dir))
         c.version_check = float(e("WORKER_VERSION_CHECK", c.version_check))
         c.heartbeat = float(e("WORKER_HEARTBEAT", c.heartbeat))
+        c.answer_m1 = e("WORKER_ANSWER_M1", "0").lower() in ("1", "true", "yes", "on")
         return c
