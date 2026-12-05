@@ -13,6 +13,7 @@ public enum ApiError {
     NOT_FOUND(404, 610, "대상 없음"),
     RATE_LIMIT(429, 616, "호출 한도 초과"),
     INACTIVE(403, 617, "탈퇴·정지 계정"),
+    DUPLICATE_REPORT(409, 618, "같은 문장에 같은 유형으로 이미 신고함"),
     WORKER_KEY(401, 701, "내부 API 인증 실패"),
     WORKER_STALE(409, 711, "이미 종료되었거나 사용할 수 없는 작업"),
     WORKER_BUSY(503, 708, "내부 API 일시 사용 불가"),

@@ -13,6 +13,7 @@ import { Button, Field, Header, Message, TextLink } from '@/components/ui';
 import { PasteFlow } from '@/features/consultation/paste-flow';
 import { ChatTurnView, EmergencyBanner, EmergencyDetail, EvidenceDetail } from '@/features/consultation/result-components';
 import type { DetailSelection } from '@/features/consultation/result-components';
+import { ReportSheet } from '@/features/reports/report-sheet';
 import { colors, fontSize, space } from '@/theme/tokens';
 
 const statusLabels: Record<string, string> = { DONE: '처리 완료', RUNNING: '처리 중', QUEUED: '검사 대기', FAILED: '검사 불가', TIMEOUT: '검사 불가' };
@@ -28,6 +29,7 @@ export default function PasteScreen() {
   const [source, setSource] = useState('');
   const [invalid, setInvalid] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailSelection | null>(null);
+  const [reportId, setReportId] = useState<string | null>(null);
   const [history, setHistory] = useState(false);
   const [records, setRecords] = useState<PasteRecord[]>([]);
   const [page, setPage] = useState(0);
@@ -132,7 +134,7 @@ export default function PasteScreen() {
           {hasMore ? <Button secondary title="기록 더 불러오기" disabled={loading || mutating} onPress={() => { void load(page + 1); }} /> : null}
           <Button secondary title="전체 붙여넣기 기록 삭제" disabled={loading || mutating} onPress={() => remove(null)} />
         </View> : null}
-        {state.turns.map(turn => <ChatTurnView key={turn.id} turn={turn} busy={state.busy} external conversationEmergency={state.emergency}
+        {state.turns.map(turn => <ChatTurnView key={turn.id} turn={turn} busy={state.busy} external conversationEmergency={state.emergency} onReport={id => { Keyboard.dismiss(); setReportId(id); }}
           onRefresh={() => { void chat.refresh(turn.id); }} onDetail={selection => { Keyboard.dismiss(); setDetail(selection); }} />)}
       </View>
     </Screen>
@@ -146,6 +148,7 @@ export default function PasteScreen() {
         </ScrollView>
       </SafeAreaView>
     </Modal>
+    <ReportSheet checkId={reportId} onClose={() => setReportId(null)} emergency={state.emergency} />
   </>;
 }
 

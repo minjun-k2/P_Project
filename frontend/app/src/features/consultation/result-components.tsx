@@ -52,10 +52,11 @@ function stateLabel(turn: ChatTurn) {
   return labels[resultState(turn.result)];
 }
 
-export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onDetail, external = false }: {
+export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onDetail, onReport, external = false }: {
   turn: ChatTurn; busy: boolean; onRefresh: () => void; onDetail: (selection: DetailSelection) => void;
   conversationEmergency: EmergencyInfo | null;
   external?: boolean;
+  onReport?: (checkId: string) => void;
 }) {
   const result = turn.result;
   const answer = displayedAnswer(result, turn.storedAnswer);
@@ -124,6 +125,9 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
       <Pressable accessibilityRole="button" onPress={() => onDetail({ kind: 'emergency', view: result })} style={styles.detailButton}><Text style={styles.link}>{result.m1 ? '응급 확률 상세' : '응급 확률 미제공 · 안내'}</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={() => onDetail({ kind: 'evidence', view: result })} style={styles.detailButton}><Text style={styles.link}>{analyses.length ? '근거 보기' : '근거 미제공 · 안내'}</Text></Pressable>
     </View> : null}
+    {turn.checkId && onReport ? <Pressable accessibilityRole="button" onPress={() => onReport(turn.checkId!)} style={styles.linkTouch}>
+      <Text style={styles.link}>검사 결과 신고</Text>
+    </Pressable> : null}
   </View>;
 }
 
