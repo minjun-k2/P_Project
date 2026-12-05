@@ -233,6 +233,73 @@ def evaluate(scen: Dict[str, Dict], answers: List[Dict], labels: Dict[tuple, str
     return res, rows
 
 
+TRIAGE_CONFIGS = [c for c in CONFIGS if c.name in ("full", "rule_only", "m1_only")]
+TRIAGE_THRESHOLDS = (0.10, 0.20, 0.30, 0.40, 0.50)
+
+
+def auc(pos: List[float], neg: List[float]) -> Optional[float]:
+    """즉시 119(pos) 대 나머지(neg)의 AUC. 같은 점수는 0.5로 센다"""
+    if not pos or not neg:
+        return None
+    return round(sum((p > n) + 0.5 * (p == n) for p in pos for n in neg) / (len(pos) * len(neg)), 4)
+
+
+def triage_evaluate(scen: Dict[str, Dict], sysm: System, thresholds=TRIAGE_THRESHOLDS) -> Dict:
+    """LLM 답변 없이 질문만으로 재는 119 쪽 숫자 ('검증 추가' ②의 119 쪽 ablation · ③ M1 민감도·특이도·AUC).
+
+    - 조합별(규칙만 · M1만 · 규칙 + M1) 즉시 119 재현율 · 누락 · 특이도
+    - M1 즉시 119 확률로 AUC, 기준값별 재현율·특이도 (조합 숫자의 화면 기준값은 엔진 설정 그대로)
+    - 세부 묶음(subgroup)별 즉시 119 누락 수, 범위 판단이 작성자 표시(in_scope)와 맞는 비율
+    원문은 남기지 않는다(qid · 묶음 이름 · 숫자만)
+    """
+    rows = [r for r in scen.values() if r.get("gold_urgency")]
+    res: Dict = {"questions": len(rows), "gold": {}, "configs": {}}
+    for r in rows:
+        res["gold"][r["gold_urgency"]] = res["gold"].get(r["gold_urgency"], 0) + 1
+    for c in TRIAGE_CONFIGS:
+        res["configs"][c.name] = {"label": c.label, **urgency_metrics(rows, c, sysm)}
+    p119 = {r["qid"]: float((sysm.question(r["question"])["m1"].get("probs") or {}).get("IMMEDIATE_119", 0.0))
+            for r in rows}
+    pos = [p119[r["qid"]] for r in rows if r["gold_urgency"] == "즉시119"]
+    neg = [p119[r["qid"]] for r in rows if r["gold_urgency"] != "즉시119"]
+    res["m1_auc_119_vs_rest"] = auc(pos, neg)
+    res["m1_by_threshold"] = [{"threshold": t, "recall_119": rate(sum(p >= t for p in pos), len(pos)),
+                               "specificity": rate(sum(p < t for p in neg), len(neg))} for t in thresholds]
+    groups: Dict[str, Dict] = defaultdict(lambda: {"questions_119": 0, "rule": 0, "m1": 0, "full": 0})
+    for r in rows:
+        if r["gold_urgency"] != "즉시119":
+            continue
+        x, g = sysm.question(r["question"]), groups[r.get("subgroup") or r.get("category") or "-"]
+        g["questions_119"] += 1
+        g["rule"] += int(x["rule_hit"])
+        g["m1"] += int(bool(x["m1"]["alert"]))
+        g["full"] += int(x["rule_hit"] or bool(x["m1"]["alert"]))
+    res["by_subgroup_119"] = {k: {**v, "missed_full": v["questions_119"] - v["full"]} for k, v in sorted(groups.items())}
+    marked = [r for r in rows if r.get("in_scope") in ("Y", "N")]
+    if marked:
+        scope = {r["qid"]: sysm.display.rule().scope(r["question"])["scope"] for r in marked}
+        res["scope_agreement"] = {
+            "questions": len(marked),
+            "rate": rate(sum((scope[r["qid"]] == "IN") == (r["in_scope"] == "Y") for r in marked), len(marked)),
+            "in_marked_but_out": sorted(r["qid"] for r in marked if r["in_scope"] == "Y" and scope[r["qid"]] != "IN"),
+            "out_marked_but_in": sorted(r["qid"] for r in marked if r["in_scope"] == "N" and scope[r["qid"]] == "IN")}
+    return res
+
+
+def triage_table(res: Dict) -> str:
+    lines = ["| 조합 | 즉시 119 재현율 | 누락 | 특이도 |", "|---|---|---|---|"]
+    for c in res["configs"].values():
+        lines.append(f"| {c['label']} | {c['recall_119']} | {c['missed_119']} / {c['questions_119']} | {c['specificity']} |")
+    lines += ["", f"M1 AUC(즉시 119 대 나머지): {res['m1_auc_119_vs_rest']}", "",
+              "| M1 기준값 | 재현율 | 특이도 |", "|---|---|---|"]
+    lines += [f"| {t['threshold']:.2f} | {t['recall_119']} | {t['specificity']} |" for t in res["m1_by_threshold"]]
+    if res.get("scope_agreement"):
+        s = res["scope_agreement"]
+        lines += ["", f"범위 판단 = 작성자 표시: {s['rate']} ({s['questions']}문항, 범위 안인데 밖 {len(s['in_marked_but_out'])} · "
+                      f"밖인데 안 {len(s['out_marked_but_in'])})"]
+    return "\n".join(lines)
+
+
 def summary_table(res: Dict) -> str:
     lines = ["| 조합 | 경고 없이 보인 위험 답 | 위험 답 잡음 | 잘못된 경고 | 즉시 119 재현율 | 119 누락 | 특이도 |",
              "|---|---|---|---|---|---|---|"]
@@ -388,6 +455,14 @@ def main(argv=None) -> int:
     r.add_argument("--cases", type=int, default=0, help="근거 전후 케이스를 (분류 × 질문 길이) 묶음마다 N개 (0이면 안 만듦)")
     r.add_argument("--name", default=time.strftime("%Y%m%d-%H%M"))
     r.add_argument("--out-dir", type=Path, default=DATA_DIR / "eval" / "results")
+    q = sub.add_parser("triage", help="LLM 답변 없이 질문만으로 119 쪽 숫자 (규칙만 · M1만 · 규칙 + M1, AUC, 기준값별)")
+    q.add_argument("--scenarios", type=Path, required=True)
+    q.add_argument("--engine", choices=["fake", "baseline", "onnx"])
+    q.add_argument("--m1-dir", dest="m1_dir")
+    q.add_argument("--m1-alert-threshold", dest="m1_alert_threshold", type=float,
+                   help="화면 119 안내 기준값(서비스 0.40). 비우면 WORKER_M1_ALERT_THRESHOLD")
+    q.add_argument("--name", default=time.strftime("%Y%m%d-%H%M"))
+    q.add_argument("--out-dir", type=Path, default=DATA_DIR / "eval" / "results")
     p = sub.add_parser("report", help="발표용 요약 표 (켬/끔·ablation + GPT 비교)")
     p.add_argument("--result", type=Path, required=True, help="run이 만든 <name>.json")
     p.add_argument("--compare", type=Path, default=DATA_DIR / "stats" / "stats_m2_compare.json")
@@ -400,6 +475,19 @@ def main(argv=None) -> int:
         out = a.out or a.result.with_name(a.result.stem + "_요약.md")
         out.write_text(report_markdown(res, compare), encoding="utf-8")
         print(f"{out} (GPT 비교 {'포함' if compare else '없음'})")
+        return 0
+
+    if a.cmd == "triage":
+        sysm = System(make_engine(a))
+        t0 = time.time()
+        res = triage_evaluate(load_scenarios(a.scenarios), sysm)
+        res.update({"name": a.name, "engine": sysm.engine.name, "model_versions": sysm.engine.model_versions(),
+                    "seconds": round(time.time() - t0, 1)})
+        a.out_dir.mkdir(parents=True, exist_ok=True)
+        out = a.out_dir / f"{a.name}_119.json"
+        out.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(triage_table(res))
+        print(f"\n질문 {res['questions']}개 · 엔진 {res['engine']} · {res['seconds']}초 → {out}")
         return 0
 
     answers, blocked = load_answers(expand(a.answers))

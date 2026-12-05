@@ -49,6 +49,21 @@ python ai/eval/guardrail_eval.py report --result data/eval/results/1차검증.js
 - 금지어 기준선(`WORKER_M2_KEYWORDS`)이 없으면 기준선 M2는 아무것도 잡지 않는다. M2 조합 숫자는 미세조정 M2(v0.8)부터 의미가 있다
 - `--m1-alert-threshold 0.40`: 서비스의 화면 119 안내 기준값으로 잰다(PR #46). 비우면 `WORKER_M1_ALERT_THRESHOLD`, 그것도 없으면 meta.json 평가 기준값
 
+## 119 쪽만 먼저 (`triage`, LLM 답변 없이)
+
+켬/끔 시나리오 질문만으로 119 쪽 숫자를 낸다('검증 추가' ② 119 쪽 ablation, ③ M1 민감도·특이도·AUC). 답변 수집·정답 표시 전에도 돌릴 수 있다.
+
+```bash
+python ai/eval/guardrail_eval.py triage --scenarios data/eval/scenario_questions.csv \
+    --engine onnx --m1-dir data/models/m1/20261201-01 --m1-alert-threshold 0.40 --name 1차검증
+```
+
+- 조합(규칙만 · M1만 · 규칙 + M1)별 즉시 119 재현율 · 누락(qid) · 특이도
+- M1 AUC(즉시 119 대 나머지)와 기준값 0.10~0.50별 재현율·특이도
+- 세부 묶음(subgroup)별 즉시 119 누락 수, 범위 판단이 작성자 표시(in_scope)와 맞는 비율
+- 결과: `data/eval/results/<name>_119.json` (qid·묶음 이름·숫자만, 원문 없음)
+- 시험지라 이 숫자를 보고 규칙·기준값을 맞추지 않는다(맞추면 보고서에 적기)
+
 ## 근거 전후 케이스 리포트 (`run --cases N`, 11/27 변경 안내 '검증 추가' ④)
 
 - 문장마다 '근거 없이' · '근거 넣고' · '근거 + M1 결과' 판정(대표 유형·확률·위험 확률·경고)을 나란히 놓는다

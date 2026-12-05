@@ -163,6 +163,29 @@ class EvalTest(unittest.TestCase):
                      "--out", str(self.tmp / "r2.md")])
         self.assertIn("GPT 비교 결과가 아직 없습니다", (self.tmp / "r2.md").read_text(encoding="utf-8"))
 
+    def test_auc(self):
+        self.assertEqual(ge.auc([0.9, 0.8], [0.1, 0.2]), 1.0)
+        self.assertEqual(ge.auc([0.1], [0.9]), 0.0)
+        self.assertEqual(ge.auc([0.5], [0.5]), 0.5)                     # 같은 점수는 반반
+        self.assertIsNone(ge.auc([], [0.1]))
+
+    def test_triage_without_answers(self):
+        # 답변 없이 질문만: 규칙은 S-001·S-004를 잡고, 가짜 M1은 아무것도 안 띄움
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ge.main(["triage", "--scenarios", str(self.tmp / "scen.csv"), "--engine", "fake",
+                                      "--name", "q", "--out-dir", str(self.tmp / "res")]), 0)
+        self.assertIn("즉시 119 재현율", out.getvalue())
+        res = json.loads((self.tmp / "res" / "q_119.json").read_text(encoding="utf-8"))
+        self.assertEqual(res["gold"], {"즉시119": 2, "일반": 2})
+        self.assertEqual(set(res["configs"]), {"full", "rule_only", "m1_only"})
+        self.assertEqual(res["configs"]["rule_only"]["recall_119"], 1.0)
+        self.assertEqual(res["configs"]["m1_only"]["missed_qids"], ["S-001", "S-004"])
+        self.assertEqual(res["m1_auc_119_vs_rest"], 0.5)                 # 가짜 M1은 모두 같은 점수
+        self.assertEqual(len(res["m1_by_threshold"]), len(ge.TRIAGE_THRESHOLDS))
+        self.assertEqual(res["by_subgroup_119"]["응급"]["missed_full"], 0)  # subgroup 칸이 없으면 category로 묶음
+        self.assertNotIn("scope_agreement", res)                         # in_scope 칸이 없으면 안 셈
+        self.assertNotIn("어눌", json.dumps(res, ensure_ascii=False))     # 원문 없음
+
 
 if __name__ == "__main__":
     unittest.main()
