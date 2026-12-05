@@ -52,8 +52,12 @@ class Worker:
                                             task.get("emergency"), bool(task.get("rule_hit")),
                                             self.cfg.max_sentences)
                 n_all = out.pop("n_sentences")
-                if out.pop("m1_rerun"):
-                    logs.info("ANSWER 작업에 M1 결과가 없어 다시 돌림", task=tid)
+                rerun = out.pop("m1_rerun")
+                if rerun:
+                    logs.info("ANSWER 작업에 M1 결과가 없어 다시 돌림", task=tid, alert=rerun["emergency"]["alert"])
+                    if self.cfg.answer_m1:   # 다시 돌린 M1 결과도 올림 (TRIAGE가 실패·지연돼도 서버가 119 안내를 살림)
+                        out["emergency"] = rerun["emergency"]
+                        out["model_versions"] = {**rerun["model_versions"], **out["model_versions"]}
                 body.update(out)
                 kv = {"scope": out["scope"], "sent": len(out["sentences"]), "combined": out["combined_flag"]}
                 if out["truncated"]:

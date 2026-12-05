@@ -53,10 +53,13 @@ def answer_result(engine: Engine, question: str, answer: str, emergency: Optiona
     use_evidence·m1_to_m2는 평가(ai/eval ablation)용 스위치. 서비스에서는 둘 다 켠다.
 
     돌려주는 dict에는 로그용 'n_sentences'(자르기 전 문장 수)와 'm1_rerun'이 들어 있다. 서버로 보내기 전에 뺀다.
+    'm1_rerun'은 M1을 다시 돌렸으면 그 TRIAGE 결과({"emergency", "model_versions": {"M1"}}), 아니면 None.
+    서버에 올릴지는 워커(main.py, WORKER_ANSWER_M1)가 정한다.
     """
-    m1_rerun = emergency is None
-    if m1_rerun:
-        emergency = triage_result(engine, question)["emergency"]
+    m1_rerun = None
+    if emergency is None:
+        m1_rerun = triage_result(engine, question)
+        emergency = m1_rerun["emergency"]
     alert = bool(emergency.get("alert"))
     spans = engine.split(answer or "")
     used = spans[:max_sentences]

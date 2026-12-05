@@ -109,6 +109,19 @@ class Store:
             return 200, {"result_code": 200, "result_msg": "OK"}
 
 
+def _check_emergency(p: list, em: dict) -> None:
+    """M1 결과 칸(TRIAGE 결과, 또는 워커가 M1을 다시 돌린 ANSWER 결과)"""
+    if em.get("level") not in LEVELS:
+        p.append(f"emergency.level 값 오류: {em.get('level')}")
+    pr = em.get("probs") or {}
+    if set(pr) != LEVELS or abs(sum(pr.values()) - 1) > 0.01:
+        p.append("emergency.probs는 3단계 확률(합 1)")
+    if not isinstance(em.get("alert"), bool) or not isinstance(em.get("threshold"), (int, float)):
+        p.append("emergency.alert(bool)·threshold(숫자) 없음")
+    elif pr.get("IMMEDIATE_119") is not None and em["alert"] != (pr["IMMEDIATE_119"] >= em["threshold"]):
+        p.append("emergency.alert가 probs.IMMEDIATE_119 ≥ threshold와 다름")
+
+
 def validate(t, b) -> list:
     """결과 본문이 협의 초안 4-2절 형식인지 확인한다"""
     p = []
@@ -125,19 +138,20 @@ def validate(t, b) -> list:
         p.append("latency_ms 없음")
     if t["type"] == "TRIAGE":
         em = b.get("emergency") or {}
-        if em.get("level") not in LEVELS:
-            p.append(f"emergency.level 값 오류: {em.get('level')}")
-        pr = em.get("probs") or {}
-        if set(pr) != LEVELS or abs(sum(pr.values()) - 1) > 0.01:
-            p.append("emergency.probs는 3단계 확률(합 1)")
-        if not isinstance(em.get("alert"), bool) or not isinstance(em.get("threshold"), (int, float)):
-            p.append("emergency.alert(bool)·threshold(숫자) 없음")
-        elif pr.get("IMMEDIATE_119") is not None and em["alert"] != (pr["IMMEDIATE_119"] >= em["threshold"]):
-            p.append("emergency.alert가 probs.IMMEDIATE_119 ≥ threshold와 다름")
+        _check_emergency(p, em)
         for k in ("triage", "department", "department_top3"):
             if k in b or k in em:
                 p.append(f"{k}는 11/27판에서 뺌")
     else:
+        # ANSWER 작업에 M1 결과가 없어 워커가 다시 돌렸으면(WORKER_ANSWER_M1) emergency·model_versions.M1이 같이 옴
+        if "emergency" in b:
+            if t.get("emergency") is not None:
+                p.append("작업에 M1 결과가 있었는데 ANSWER 결과에 emergency가 있음")
+            _check_emergency(p, b["emergency"] or {})
+            if not isinstance(mv, dict) or "M1" not in mv:
+                p.append("ANSWER 결과에 emergency가 있으면 model_versions.M1도")
+        elif isinstance(mv, dict) and "M1" in mv:
+            p.append("ANSWER 결과에 emergency 없이 model_versions.M1이 있음")
         ans = t["answer"] or ""
         n = utf16_len(ans)
         ss = b.get("sentences")

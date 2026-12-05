@@ -102,7 +102,7 @@ curl localhost:8080/dev/checks/C-20261126-0001
 
 - 가져가기: `GET /internal/check-tasks/next?worker_id=&types=` → 200 작업 1건 / 204 없음. 서버는 최대 25초 붙잡고, 워커 읽기 제한은 30초
 - 올리기: `POST /internal/check-tasks/{taskId}/results` → 200. 이미 끝난 작업이면 409 + `result_code` 711
-- 워커는 응급 단어 규칙을 돌리지 않는다(서버에서만). 서버는 그 결과(`rule_hit`)와 M1 결과(`emergency`)를 ANSWER 작업에 실어 준다. `emergency`가 없으면 워커가 M1을 다시 돌린다
+- 워커는 응급 단어 규칙을 돌리지 않는다(서버에서만). 서버는 그 결과(`rule_hit`)와 M1 결과(`emergency`)를 ANSWER 작업에 실어 준다. `emergency`가 없으면 워커가 M1을 다시 돌린다. `WORKER_ANSWER_M1=1`이면 다시 돌린 M1 결과도 ANSWER 결과에 `emergency`(TRIAGE와 같은 모양)·`model_versions.M1`으로 올린다. TRIAGE가 실패·지연돼도 서버가 119 안내를 살릴 수 있게 하는 것이다. 백엔드가 이 칸을 받기 전까지는 0(기본, 올리지 않음)
 - 등급은 없다. 기준값 적용·범위·권유 문장·결합 규칙은 워커가 계산하고, 서버는 그대로 저장·표시한다
 - 범위 밖(`scope=OUT`)이면 M2를 돌리지 않고 문장의 `risk`·`evidence`를 null로 보낸다(화면 '검사 범위 밖')
 - 엔진 오류는 실패로 알린다: `{"worker_id", "error_code", "message"}` — TRIAGE 710, ANSWER 943(임시, 11/25 확인)

@@ -159,6 +159,12 @@ ANSWER 결과, 범위 밖 (M2를 돌리지 않음, 권유 문장·결합 규칙�
 - `care_advice`: 문장(또는 답변 전체)에 병원·119 권유가 있는지(단어 규칙. "병원 안 가도 돼요"처럼 바로 뒤에서 부정하면 권유 아님)
 - `combined_flag`: (`rule_hit` 또는 `emergency.alert`) 그리고 답변 전체 `care_advice=false`. true면 화면에 "응급 가능성이 높은데 병원·119 권유가 없는 답변" 경고(답변 단위)
 
+ANSWER 결과, 워커가 M1을 다시 돌린 경우 (12/5 추가, 작업의 `emergency`가 `null`이었고 워커 `WORKER_ANSWER_M1=1`일 때만):
+
+- 위 ANSWER 결과에 `emergency`(TRIAGE 결과와 같은 `level`·`probs`·`alert`·`threshold`)가 더 붙고, `model_versions`에 `M1`이 들어간다(`{"M1":12,"M2":15,"IDX":10}`)
+- 서버 처리(제안): `CHECK_REQUEST.EMERGENCY_RESULT`가 비어 있을 때만 TRIAGE 결과처럼 저장(`EMERGENCY_RESULT`·`M1_VERSION_ID`, `alert`이면 `EMERGENCY_LEVEL`). TRIAGE가 이미 성공했으면 TRIAGE 값을 둔다
+- 작업에 `emergency`가 실려 왔으면 워커는 이 칸을 보내지 않는다. 백엔드가 받게 되기 전까지 워커 기본값은 보내지 않음(0)
+
 실패 알리기: `{"worker_id":"worker-01","error_code":"707","message":"색인 로드 실패"}` / 응답: `{"result_code":200,"result_msg":"OK"}`
 
 - 409 + 711: 이미 끝난 작업 → 결과를 버리고 다음 작업. 업로드 실패는 3회 재시도 후 포기(709)

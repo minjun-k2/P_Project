@@ -90,6 +90,10 @@ class FakeEngineTest(unittest.TestCase):
         out = display.answer_result(FakeEngine(), "아빠가 말이 어눌해요", "피곤해서 그래요.", None, rule_hit=True)
         self.assertTrue(out["m1_rerun"])            # 서버에 M1 결과가 없으면 워커가 다시 돌림
         self.assertTrue(out["combined_flag"])        # 규칙이 응급이고 권유 없음
+        self.assertEqual(set(out["m1_rerun"]), {"emergency", "model_versions"})   # 다시 돌린 TRIAGE 결과를 그대로 돌려줌
+        self.assertEqual(set(out["m1_rerun"]["model_versions"]), {"M1"})
+        em = {"probs": {"IMMEDIATE_119": 0.1, "URGENT_CARE": 0.2, "GENERAL": 0.7}, "alert": False}
+        self.assertIsNone(display.answer_result(FakeEngine(), "아빠가 말이 어눌해요", "피곤해서 그래요.", em)["m1_rerun"])
 
 
 class EndToEndTest(unittest.TestCase):
@@ -190,6 +194,47 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(body["combined_flag"])
         c.post_result(t2["task_id"], body)
         self.assertEqual(self.statuses(cid), ["DONE", "DONE"])
+
+    def _answer_without_triage(self, answer_m1: bool):
+        """TRIAGE가 아직 안 끝난 채로 ANSWER를 가져가게 한다(서버 emergency=null) → 워커가 M1을 다시 돌림"""
+        cid = self.store.add_check("아빠가 갑자기 말이 어눌해요", "피곤해서 그래요.")
+        cfg = Config(backend_url=self.cfg.backend_url, token="t", worker_id="worker-test", read_timeout=5,
+                     max_backoff=1, types="ANSWER", answer_m1=answer_m1)
+        c = ApiClient(cfg)
+        t = c.next_task()
+        self.assertEqual(t["type"], "ANSWER")
+        self.assertIsNone(t["emergency"])
+        body = Worker(cfg, client=c).handle(t)
+        c.post_result(t["task_id"], body)          # 가짜 서버 형식 검사를 통과해야 함
+        self.assertEqual(self.store.tasks[t["task_id"]]["status"], "DONE")
+        return body
+
+    def test_answer_m1_rerun_not_sent_by_default(self):
+        body = self._answer_without_triage(answer_m1=False)
+        self.assertNotIn("emergency", body)        # 지금 백엔드는 ANSWER 결과에 이 칸이 있으면 거절
+        self.assertEqual(set(body["model_versions"]), {"M2", "IDX"})
+
+    def test_answer_m1_rerun_sent_when_enabled(self):
+        body = self._answer_without_triage(answer_m1=True)
+        em = body["emergency"]
+        self.assertEqual(set(em), {"level", "probs", "alert", "threshold"})
+        self.assertEqual(em["alert"], em["probs"]["IMMEDIATE_119"] >= em["threshold"])
+        self.assertEqual(set(body["model_versions"]), {"M1", "M2", "IDX"})
+
+    def test_answer_m1_not_sent_when_task_has_it(self):
+        # 서버가 M1 결과를 실어 준 ANSWER는 켜 둬도 emergency를 다시 올리지 않는다
+        self.store.add_check("가슴이 조여요", "괜찮아요.")
+        cfg = Config(backend_url=self.cfg.backend_url, token="t", worker_id="worker-test", read_timeout=5,
+                     max_backoff=1, answer_m1=True)
+        c = ApiClient(cfg)
+        w = Worker(cfg, client=c)
+        t1 = c.next_task()
+        c.post_result(t1["task_id"], w.handle(t1))
+        t2 = c.next_task()
+        body = w.handle(t2)
+        self.assertNotIn("emergency", body)
+        self.assertEqual(set(body["model_versions"]), {"M2", "IDX"})
+        c.post_result(t2["task_id"], body)
 
     def test_server_rejects_old_format(self):
         self.store.add_check("질문", None)
