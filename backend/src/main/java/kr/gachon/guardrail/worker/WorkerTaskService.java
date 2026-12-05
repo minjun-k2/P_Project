@@ -338,10 +338,15 @@ public class WorkerTaskService {
         afterCommit(() -> ids.forEach(texts::remove));
     }
     public void cancelUnsaved(long owner) {
-        var ids=jdbc.queryForList("SELECT CHECK_ID FROM CHECK_REQUEST WHERE USER_ID=? AND SOURCE_TYPE='CHAT' AND MESSAGE_ID IS NULL AND RULE_HIT IS NOT NULL ORDER BY CHECK_ID FOR UPDATE",String.class,owner);
+        var ids=jdbc.queryForList("SELECT CHECK_ID FROM CHECK_REQUEST WHERE USER_ID=? AND SOURCE_TYPE='CHAT' AND MESSAGE_ID IS NULL ORDER BY CHECK_ID FOR UPDATE",String.class,owner);
         for(String id:ids) {
+            // A user may enable saving and then add a report to a formerly non-saving check.
+            // Include legacy checks too; removing the owner must not leave report free text behind.
+            jdbc.update("UPDATE REPORT_REVIEW v JOIN REPORT p ON p.REPORT_ID=v.REPORT_ID SET v.MEMO=NULL WHERE p.CHECK_ID=?",id);
+            jdbc.update("UPDATE REPORT SET CONTENT=NULL WHERE CHECK_ID=?",id);
+            jdbc.update("UPDATE CHECK_SENTENCE SET REASON=NULL WHERE CHECK_ID=?",id);
             jdbc.update("UPDATE CHECK_TASK SET STATUS=IF(STATUS IN ('QUEUED','LEASED'),'FAILED',STATUS),PAYLOAD=NULL,LEASED_AT=NULL WHERE CHECK_ID=?",id);
-            jdbc.update("UPDATE CHECK_REQUEST SET USER_ID=NULL,QUESTION_MASKED=NULL,ANSWER_MASKED=NULL,STATUS=IF(STATUS='RUNNING','FAILED',STATUS),COMPLETED_AT=COALESCE(COMPLETED_AT,?) WHERE CHECK_ID=?",now(),id);
+            jdbc.update("UPDATE CHECK_REQUEST SET USER_ID=NULL,QUESTION_MASKED=NULL,ANSWER_MASKED=NULL,STATUS=IF(STATUS IN ('QUEUED','RUNNING'),'FAILED',STATUS),COMPLETED_AT=COALESCE(COMPLETED_AT,?) WHERE CHECK_ID=?",now(),id);
         }
     }
     private static boolean before(Object timestamp,LocalDateTime cutoff) { return timestamp instanceof Timestamp t && t.toLocalDateTime().isBefore(cutoff); }

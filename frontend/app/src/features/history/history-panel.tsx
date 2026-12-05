@@ -9,10 +9,11 @@ import { Button, Field, Message } from '@/components/ui';
 import { HistoryStore, historySection, searchLoaded } from '@/features/history/history-store';
 import { colors, fontSize, radius, space } from '@/theme/tokens';
 
-export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, onSettings, onLogout, loggingOut, onPaste }: {
+export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, onSettings, onLogout, loggingOut, onPaste, onReports }: {
   visible: boolean; selectedId: number | null; onClose: () => void; onNew: () => void;
   onSelect: (row: SavedSession) => void; onSettings: () => void; onLogout: () => void; loggingOut: boolean;
   onPaste: () => void;
+  onReports?: () => void;
 }) {
   const { session, user } = useAuth();
   const [store] = useState(() => new HistoryStore(new HistoryApi(session)));
@@ -54,6 +55,7 @@ export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, on
         <View style={styles.top}>
           <Button title="＋ 새 상담" onPress={onNew} disabled={state.mutating || loggingOut} />
           <Button title="다른 AI 답변 검사" secondary onPress={onPaste} disabled={state.mutating || loggingOut} />
+          {onReports ? <Button title="내 신고 내역" secondary onPress={onReports} disabled={state.mutating || loggingOut} /> : null}
           <View style={styles.search}>
             <Text style={styles.searchIcon}>⌕</Text>
             <TextInput accessibilityLabel="불러온 기록의 제목 검색" placeholder="불러온 기록의 제목 검색" placeholderTextColor={colors.muted}

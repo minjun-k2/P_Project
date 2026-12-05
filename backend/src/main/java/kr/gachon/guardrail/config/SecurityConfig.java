@@ -37,6 +37,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/api/users/me", "/api/users/me/password").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/consultations", "/api/consultations/{sessionId}/messages").hasRole("USER")
                         .requestMatchers(HttpMethod.POST, "/api/paste-checks").hasRole("USER")
+                        .requestMatchers(HttpMethod.POST, "/api/reports").hasRole("USER")
+                        .requestMatchers(HttpMethod.GET, "/api/users/me/reports", "/api/users/me/reports/{reportId}",
+                                "/api/checks/{checkId}/report-targets").hasRole("USER")
                         .requestMatchers(HttpMethod.GET, "/api/paste-checks").hasRole("USER")
                         .requestMatchers(HttpMethod.DELETE, "/api/paste-checks", "/api/paste-checks/{checkId}").hasRole("USER")
                         .requestMatchers(HttpMethod.GET, "/api/consultations", "/api/consultations/{sessionId}", "/api/checks/{checkId}").hasRole("USER")

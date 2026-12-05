@@ -10,6 +10,7 @@
     "test:consultation": "node --experimental-transform-types --test tests/consultation.test.mjs",
     "test:results": "node --experimental-transform-types --test tests/check-results.test.mjs",
     "test:paste": "node --experimental-transform-types --test tests/paste.test.mjs",
+    "test:reports": "node --experimental-transform-types --test tests/reports.test.mjs",
     "test:management": "node --experimental-transform-types --test tests/management.test.mjs",
     "check:packages": "expo install --check",
     "export:mobile": "expo export --platform android --platform ios --max-workers 1 --output-dir dist"

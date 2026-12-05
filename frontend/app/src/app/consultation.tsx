@@ -17,6 +17,7 @@ import type { DetailSelection } from '@/features/consultation/result-components'
 import { useConversation } from '@/features/consultation/use-conversation';
 import { onHistoryDeleted } from '@/features/history/events';
 import { HistoryPanel } from '@/features/history/history-panel';
+import { ReportSheet } from '@/features/reports/report-sheet';
 import { colors, fontSize, space } from '@/theme/tokens';
 
 const examples = ['뇌졸중의 주요 증상이 궁금해요.', '심근경색과 협심증은 어떻게 다른가요?'];
@@ -28,6 +29,7 @@ export default function ConsultationScreen() {
   const [inputError, setInputError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [detail, setDetail] = useState<DetailSelection | null>(null);
+  const [reportId, setReportId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [clock, setClock] = useState(Date.now());
   const logoutFlight = useRef(false);
@@ -153,7 +155,7 @@ export default function ConsultationScreen() {
           </View> : <>
             <Text style={styles.historyNotice}>{!user?.save_history ? '상담 내용 저장 미동의 · 이후 질문은 저장하지 않습니다. 이전에 저장한 기록은 별도 삭제 전까지 유지됩니다.'
               : sessionId !== null ? '개인정보를 가린 질문만 상담 기록에 저장합니다.' : '서버 응답에 따라 상담 기록 저장 여부가 결정됩니다.'}</Text>
-            {turns.map(turn => <ChatTurnView key={turn.id} turn={turn} busy={busy} conversationEmergency={emergency} onRefresh={() => { void conversation.refresh(turn.id); }}
+            {turns.map(turn => <ChatTurnView key={turn.id} turn={turn} busy={busy} conversationEmergency={emergency} onReport={id => { Keyboard.dismiss(); setReportId(id); }} onRefresh={() => { void conversation.refresh(turn.id); }}
               onDetail={selection => { Keyboard.dismiss(); setDetail(selection); }} />)}
           </>}
         </View>
@@ -178,6 +180,7 @@ export default function ConsultationScreen() {
     </KeyboardAvoidingView>
     <HistoryPanel visible={menu} selectedId={sessionId} onClose={() => setMenu(false)} onNew={newConversation} onSelect={openSaved}
       onPaste={() => { setMenu(false); Keyboard.dismiss(); router.push('./paste'); }}
+      onReports={() => { setMenu(false); Keyboard.dismiss(); router.push('./reports'); }}
       onSettings={() => { setMenu(false); Keyboard.dismiss(); router.push('./settings'); }} onLogout={() => { void logout(); }} loggingOut={loggingOut} />
     <Modal visible={detail !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetail(null)}>
       <SafeAreaView style={styles.safe}>
@@ -189,6 +192,7 @@ export default function ConsultationScreen() {
         </ScrollView>
       </SafeAreaView>
     </Modal>
+    <ReportSheet checkId={reportId} onClose={() => setReportId(null)} emergency={emergency} />
   </SafeAreaView>;
 }
 

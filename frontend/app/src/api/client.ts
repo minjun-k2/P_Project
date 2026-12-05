@@ -29,7 +29,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-const PUBLIC_ERROR_CODES = new Set([601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 616, 617]);
+const PUBLIC_ERROR_CODES = new Set([601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 616, 617, 618]);
 
 export class ApiClient {
   constructor(
