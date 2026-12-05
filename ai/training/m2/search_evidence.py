@@ -127,8 +127,10 @@ class EvidenceSearcher:
         self._ids = self.ev["evidence_id"].to_numpy()
         self._src = self.ev["source_type"].to_numpy()
         self._text = self.ev["text"].to_numpy()
-        groups = self.ev["group"].fillna("").to_numpy()
-        self._rows_of = {g: np.flatnonzero(groups == g) for g in pd.unique(groups) if g}
+        # 검색 제외 묶음(group)별 행 번호(오름차순). 표를 한 번만 훑는다: 묶음마다 전체 행을 비교하면
+        # 근거 12.8만 · 묶음 4.8만에서 불러오기가 1분 넘게 걸렸다. 빈 값(None · NaN · "")은 묶음 없음
+        self._rows_of = {g: np.asarray(rows, dtype=np.int64)
+                         for g, rows in self.ev.groupby("group", sort=False).indices.items() if g}
         self._rows_by_src = {s: np.flatnonzero(self._src == s) for s in pd.unique(self._src)}
         self._none = np.empty(0, dtype=np.int64)
         self.no_evidence_score = float(no_evidence_score)

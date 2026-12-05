@@ -7,6 +7,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -110,6 +111,20 @@ def test_load_stops_on_missing_or_changed_files(tmp_path):
     with pytest.raises(IndexLoadError) as e:
         EvidenceSearcher.load(tmp_path / "없는폴더", tokenize=simple_tokenize)
     assert e.value.code == 702
+
+
+def test_group_rows_match_full_scan():
+    # 묶음별 행 번호: 한 번 훑는 방식(groupby)이 예전 방식(묶음마다 전체 비교)과 같은지. 빈 묶음은 빠진다
+    ev = pd.DataFrame({"evidence_id": [f"E-{i:07d}" for i in range(7)], "source_type": ["의학지식"] * 7,
+                       "text": ["가 나", "다", "라", "마", "바", "사", "아"],
+                       "group": ["kn:2", "a1", None, "kn:2", "", "a1", "kn:2"]})
+    s = EvidenceSearcher.build(ev, simple_tokenize)
+    groups = ev["group"].fillna("").to_numpy()
+    want = {g: np.flatnonzero(groups == g) for g in pd.unique(groups) if g}
+    assert s._rows_of.keys() == want.keys() == {"kn:2", "a1"}
+    for g, rows in want.items():
+        assert s._rows_of[g].tolist() == rows.tolist() and s._rows_of[g].dtype == np.int64   # 오름차순 그대로
+    assert s.search(["가"], k=3, exclude=["kn:2"])[0] == []                                   # 제외도 그대로
 
 
 def test_relevant_drops_weak_evidence():
