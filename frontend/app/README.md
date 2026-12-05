@@ -11,6 +11,110 @@ U04는 질문 전송·다중 대화·검사 조회·응급 안내를 제공하�
 개발 서버의 WORKER_ENABLED=false 및 OpenAI 키 미설정 상태에서는 미연동 안내가 표시된다.
 네이티브 Android/iOS 디렉터리와 별도 Git 저장소를 생성하지 않는다.
 
+## Android APK preview 빌드 준비 (2026-12-05)
+
+직접 설치용 APK만 준비한다. Play Store 제출·iOS 배포·실제 EAS 빌드 요청은 이 설정 작업에서 하지 않았다.
+Expo SDK 58.1.0 / React 19.3.0 / React Native 0.88.1 / Node 24.22.3 / npm 11.19.1을 유지한다.
+EAS CLI는 28.1.1을 사용하며 로컬 의존성이나 전역 패키지로 설치하지 않았다.
+아래 `npm run eas` 명령을 사용자가 실행할 때 npx가 해당 CLI를 내려받아 실행한다. sudo는 필요 없다.
+
+`eas.json`의 preview는 `internal`, `developmentClient=false`, Android `buildType=apk`, `image=sdk-58`이다.
+Metro나 Expo Go 없이 실행하는 standalone release APK이며 API 서버에는 별도로 연결되어야 한다.
+클라우드에서 네이티브 디렉터리를 생성하므로 이 Ubuntu에 Android Studio·SDK·에뮬레이터는 필요 없다.
+
+### 앱 정보와 권한
+
+- 앱 이름 GuardRail, Android 패키지 `kr.gachon.guardrail`, version 1.0.0 / versionCode 1.
+- 기존 기본 아이콘·adaptive/monochrome 자산을 유지한다. 템플릿 아이콘이며 최종 브랜드 아이콘은 아직 아니다.
+- 스플래시는 기존 흰 배경을 명시했고 별도 이미지를 추가하지 않았다. 기존 화면·인증·상담 코드는 바꾸지 않는다.
+- API용 INTERNET을 명시한다. 마이크·카메라·위치·외부 저장소·전화 직접 발신·오버레이 권한을 차단한다.
+  119 버튼은 기존 `tel:119` 외부 전화 앱 열기이므로 CALL_PHONE 권한을 추가하지 않는다.
+- 로컬 네이티브 설정 확인에서는 INTERNET과 기본 VIBRATE가 남고 위 차단 권한은 제거 대상으로 표시됐다.
+- 최종 병합 AndroidManifest와 설치 동작은 실제 APK 빌드 후 확인해야 한다.
+
+### 앱만 업로드하는 방식
+
+이 저장소는 Git 루트와 Expo 앱 루트가 다르고 부모 npm workspace 의존성은 없다.
+현재 EAS CLI는 기본 Git 방식에서 저장소 루트의 .easignore만 읽으므로 앱 폴더의 파일만 두고 일반 `eas build`를
+실행하면 앱 바깥 파일도 아카이브에 들어갈 수 있다. **반드시 아래 npm 명령을 사용한다.**
+
+`scripts/eas.cjs`는 실행 위치와 무관하게 frontend/app/에서 실행하고,
+`EAS_NO_VCS=1`, 절대경로 `EAS_PROJECT_ROOT=frontend/app/`를 지정한다.
+No VCS 경고는 이 의도적인 앱 전용 업로드 방식 때문이다. 부모 Git 저장소는 유지되며 새 Git 저장소를 만들지 않는다.
+백엔드 비밀 환경변수도 CLI 자식 프로세스에 전달하지 않는다.
+
+`.easignore`는 앱 소스·자산·빌드 스크립트·설정·package-lock.json만 허용한다.
+루트 backend/, ai/, infra/, 관리자/웹, 루트 .env와 Git 이력은 업로드 범위 바깥이다.
+앱 안의 모든 .env 계열, node_modules/, .expo/, dist/, 테스트·문서, 서명 키·인증 파일·APK 산출물도 제외한다.
+허용 경로 아래에 외부 폴더를 가리키는 심볼릭 링크나 비밀정보를 새로 추가하지 않는다.
+
+### 사용자가 진행할 계정·프로젝트·주소 설정
+
+```bash
+source "$HOME/.nvm/nvm.sh"
+cd /home/hyungjin/P_Project/frontend/app
+nvm use
+npm run eas -- login
+npm run eas -- whoami
+npm run eas -- init
+```
+
+Expo 계정 또는 팀 소유 프로젝트를 선택한다. init이 연결하는 owner/extra.eas.projectId는 사용자 계정에 맞춰
+기록해야 하므로 임의 값을 넣지 않았다. 기존 팀 프로젝트가 있다면 새로 만들지 말고 연결한다.
+Google Play 개발자 계정은 필요 없다. 빌드 전 Expo 계정의 무료 할당량·현재 플랜을 확인하고 유료 업그레이드는 하지 않는다.
+
+배포 담당자가 확정한 **스마트폰에서 접근 가능한 HTTPS API 주소**를 preview 환경에만 등록한다.
+GCP 주소를 임의로 만들지 않았으며 현재 Windows SSH 중계용 .env.local도 업로드·참조하지 않는다.
+
+```bash
+read -r -p "확정된 HTTPS 백엔드 주소: " GUARDRAIL_API_URL
+EXPO_PUBLIC_API_BASE_URL="$GUARDRAIL_API_URL" npm run check:apk-env
+npm run eas -- env:set --name EXPO_PUBLIC_API_BASE_URL --value "$GUARDRAIL_API_URL" --environment preview --visibility plaintext
+unset GUARDRAIL_API_URL
+```
+
+EXPO_PUBLIC_API_BASE_URL은 APK에 공개되는 **서버 주소**다. OpenAI 키·DB 암호·JWT 서명 키·워커/학습 키를
+Expo 프로젝트/계정 환경변수로 등록하거나 EXPO_PUBLIC_로 만들지 않는다. 로그인 후 사용자의 Refresh Token을
+SecureStore에 보관하는 기존 동작과 서버의 JWT 서명 키는 별개다.
+프로필의 EXPO_NO_DOTENV=1이 로컬 .env.local 혼입을 막고, EAS pre-install 훅이 주소 누락·HTTP·localhost·
+인증정보/쿼리가 포함된 URL·허용하지 않은 EXPO_PUBLIC_ 변수를 거부한다. 주소 값은 로그에 출력하지 않는다.
+현재 APK는 HTTPS를 전제로 하며 임시 개발 HTTP를 위해 cleartext 정책을 완화하지 않는다.
+
+### 업로드 확인 후 빌드
+
+로그인·연결 후 먼저 로컬 아카이브를 확인한다. archive 단계는 클라우드 빌드를 시작하지 않는다.
+출력 폴더는 존재하지 않는 경로로 지정하고 소스·lockfile·설정이 포함되고 .env·키·백엔드 파일이 없는지 확인한다.
+
+```bash
+npm run eas -- build:inspect --platform android --profile preview --stage archive --output /tmp/guardrail-apk-archive
+
+# 아래 명령은 실제 클라우드 빌드를 요청한다. 준비 완료 후 사용자가 직접 실행한다.
+npm run build:apk
+```
+
+첫 빌드에서 Android 서명 키를 요청하면 EAS의 새 keystore 생성/관리를 선택할 수 있다.
+이후 업데이트 설치에는 같은 패키지명과 같은 서명 키를 유지해야 한다. 키를 소스에 저장하지 않는다.
+빌드 성공 후 EAS가 제공하는 APK 링크를 Android에서 열어 다운로드하고 해당 앱의 외부 앱 설치를 허용한다.
+APK가 없으므로 이번 준비 단계에서 실제 클라우드 컴파일·최종 APK 검사·실기기 설치 성공을 검증한 것은 아니다.
+API 주소는 빌드 시 번들에 들어가므로 주소를 바꾸면 APK를 다시 빌드해야 한다(OTA 업데이트는 설정하지 않음).
+
+현재 권장 패키지 검사에는 `expo@~58.1.1`, `expo-router@~58.0.34` 패치 권고 2건이 있다.
+기존 58.1.0 / 58.0.33과 lockfile은 유지했다. 새 라이브러리를 설치하지 않았고 이 검사를 통과했다고 보고하지 않는다.
+이 두 권고와 실제 네이티브 컴파일 결과는 첫 클라우드 빌드 전에 함께 확인한다.
+
+로컬 준비 검증: TypeScript 통과, 빌드 주소 검증 9개 사례 통과, 네이티브 설정 조회 통과,
+업로드 후보 58개(약 1.37MB)의 필수 입력·제외 규칙·심볼릭 링크 확인 통과.
+실제 백엔드 .env 비밀값과 업로드 후보/Android 번들 간 일치 항목은 0개였다.
+Android 번들은 저장하지 않는 합성 주소를 프로세스에만 주입해 /tmp에서 생성했고 개발용 주소 혼입도 없었다.
+EAS 계정 인증이 필요한 실제 build:inspect, 클라우드 빌드, 최종 APK 검사는 수행하지 않았다.
+
+공식 참고:
+[APK 프로필](https://docs.expo.dev/build-reference/apk/),
+[업로드·No VCS](https://docs.expo.dev/build-reference/project-upload/),
+[.easignore 기준 경로](https://docs.expo.dev/build-reference/easignore/),
+[SDK별 빌드 이미지](https://docs.expo.dev/build-reference/infrastructure/),
+[EAS 환경변수](https://docs.expo.dev/eas/environment-variables/usage/).
+
 ## 설치 및 실행
 
 ```bash

@@ -4,6 +4,10 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
+    "eas": "node scripts/eas.cjs",
+    "build:apk": "node scripts/eas.cjs build --platform android --profile preview",
+    "check:apk-env": "node scripts/check-apk-env.cjs",
+    "eas-build-pre-install": "node scripts/check-apk-env.cjs",
     "start": "expo start --go --localhost --port 8081 --max-workers 1",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --experimental-transform-types --test tests/auth.test.mjs",
