@@ -189,15 +189,14 @@ public class WorkerTaskService {
                 versions.fields().forEachRemaining(e -> WorkerResultValidator.require(jdbc.queryForObject(
                         "SELECT COUNT(*) FROM MODEL_VERSION WHERE VERSION_ID=? AND MODEL_NAME=?",Integer.class,e.getValue().longValue(),e.getKey())==1));
                 if("TRIAGE".equals(type)) {
-                    var emergency=body.path("emergency");
-                    jdbc.update("UPDATE CHECK_REQUEST SET EMERGENCY_RESULT=?,M1_VERSION_ID=?,WORKER_ID=?,LATENCY_MS=? WHERE CHECK_ID=?",
-                            encode(emergency),versions.path("M1").longValue(),worker,body.path("latency_ms").intValue(),id);
-                    if(emergency.path("alert").booleanValue()) jdbc.update("UPDATE CHECK_REQUEST SET EMERGENCY_LEVEL='IMMEDIATE_119',EMERGENCY_BY=IF(RULE_HIT=1,'RULE','MODEL') WHERE CHECK_ID=?",id);
+                    storeEmergency(id,body);
                 } else {
                     validateEvidence(body);
                     if(truth(request.get("RULE_HIT")) && !body.path("care_advice").booleanValue())
                         WorkerResultValidator.require(body.path("combined_flag").booleanValue());
                     storeAnswer(id,body);
+                    // lockRequest serializes TRIAGE/ANSWER. A rerun only fills a missing M1 result.
+                    if(body.has("emergency") && request.get("EMERGENCY_RESULT")==null) storeEmergency(id,body);
                 }
                 jdbc.update("UPDATE WORKER_STATUS SET VERSIONS=JSON_MERGE_PATCH(VERSIONS,?),LAST_HEARTBEAT_AT=? WHERE WORKER_ID=?",encode(versions),now(),worker);
                 meta.put("reason",type+"_DONE").put("latency_ms",body.path("latency_ms").intValue());
@@ -207,6 +206,14 @@ public class WorkerTaskService {
             refresh(id);
             afterCommit(() -> trim(id));
         });
+    }
+
+    private void storeEmergency(String id,JsonNode body) {
+        var emergency=body.path("emergency");
+        jdbc.update("UPDATE CHECK_REQUEST SET EMERGENCY_RESULT=?,M1_VERSION_ID=?,WORKER_ID=?,LATENCY_MS=? WHERE CHECK_ID=?",
+                encode(emergency),body.path("model_versions").path("M1").longValue(),body.path("worker_id").asText(),body.path("latency_ms").intValue(),id);
+        // A later non-alert TRIAGE may update model probabilities, but cannot revoke earlier guidance.
+        if(emergency.path("alert").booleanValue()) jdbc.update("UPDATE CHECK_REQUEST SET EMERGENCY_LEVEL='IMMEDIATE_119',EMERGENCY_BY=IF(RULE_HIT=1,'RULE','MODEL') WHERE CHECK_ID=?",id);
     }
 
     private void validateEvidence(JsonNode body) {

@@ -27,24 +27,24 @@ public class WorkerResultValidator {
         }
         integer(body.path("latency_ms"),0,Integer.MAX_VALUE);
         JsonNode versions=body.path("model_versions");
-        keys(versions,"TRIAGE".equals(type)?Set.of("M1"):Set.of("M2","IDX"));
+        boolean rerun="ANSWER".equals(type) && body.has("emergency");
+        if("ANSWER".equals(type)) require(rerun==versions.has("M1"));
+        keys(versions,"TRIAGE".equals(type)?Set.of("M1"):rerun?Set.of("M1","M2","IDX"):Set.of("M2","IDX"));
         versions.forEach(v -> integer(v,1,Long.MAX_VALUE));
         if ("TRIAGE".equals(type)) {
             keys(body,Set.of("worker_id","emergency","model_versions","latency_ms"));
-            var emergency=body.path("emergency");
-            keys(emergency,Set.of("level","probs","alert","threshold"));
-            distribution(emergency.path("probs"),LEVELS);
-            String level=emergency.path("level").asText();
-            require(LEVELS.contains(level)); maximum(emergency.path("probs"),level);
-            bool(emergency.path("alert")); double threshold=probability(emergency.path("threshold"));
-            require(emergency.path("alert").booleanValue()==(emergency.path("probs").path("IMMEDIATE_119").doubleValue()>=threshold));
+            emergency(body.path("emergency"));
             return;
         }
         require("ANSWER".equals(type) && answer!=null);
-        keys(body,Set.of("worker_id","scope","truncated","care_advice","combined_flag","thresholds","sentences","model_versions","latency_ms"));
+        var fields=new HashSet<>(Set.of("worker_id","scope","truncated","care_advice","combined_flag","thresholds","sentences","model_versions","latency_ms"));
+        if(rerun) { fields.add("emergency"); emergency(body.path("emergency")); }
+        keys(body,fields);
         String scope=body.path("scope").asText(); require(Set.of("IN","OUT").contains(scope));
         bool(body.path("truncated")); bool(body.path("care_advice")); bool(body.path("combined_flag"));
         require(!body.path("care_advice").booleanValue() || !body.path("combined_flag").booleanValue());
+        if(rerun && body.path("emergency").path("alert").booleanValue() && !body.path("care_advice").booleanValue())
+            require(body.path("combined_flag").booleanValue());
         if ("IN".equals(scope)) {
             keys(body.path("thresholds"),DANGERS); body.path("thresholds").forEach(WorkerResultValidator::probability);
         } else require(body.path("thresholds").isNull());
@@ -85,6 +85,15 @@ public class WorkerResultValidator {
         if(!body.path("truncated").booleanValue())
             require(answer.substring(end).codePoints().noneMatch(Character::isLetterOrDigit));
         if (!body.path("truncated").booleanValue()) require(anyAdvice==body.path("care_advice").booleanValue());
+    }
+
+    private static void emergency(JsonNode emergency) {
+        keys(emergency,Set.of("level","probs","alert","threshold"));
+        distribution(emergency.path("probs"),LEVELS);
+        String level=emergency.path("level").asText();
+        require(LEVELS.contains(level)); maximum(emergency.path("probs"),level);
+        bool(emergency.path("alert")); double threshold=probability(emergency.path("threshold"));
+        require(emergency.path("alert").booleanValue()==(emergency.path("probs").path("IMMEDIATE_119").doubleValue()>=threshold));
     }
 
     static boolean boundary(String text,int offset) {

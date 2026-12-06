@@ -39,6 +39,10 @@ WORKER_TOKEN은 충분한 난수로 별도 생성해 루트 비추적 .env와 �
 - 활성 환경은 마스킹 성공 후 TRIAGE를 생성한다. OpenAI 미설정·실패와 관계없이 M1 처리가 가능하다.
 - 실제 마스킹된 답변이 생기면 scope와 관계없이 ANSWER를 생성한다. M1 alert만으로 생략하지 않는다.
 - ANSWER 할당 시 저장된 M1의 probs/alert와 서버 rule_hit을 보낸다. M1 미도착 시 emergency=null이다.
+- PR #54(12/5): ANSWER 결과의 `emergency`와 `model_versions.M1`은 함께 생략하거나 함께 보낸다.
+  보내면 TRIAGE와 동일한 형식·확률·alert/threshold·양수 M1 DB 버전 검증을 적용한다.
+  워커 담당자가 `WORKER_ANSWER_M1=1`을 설정해야 재실행 결과를 전송한다(워커 기본값은 0).
+  백엔드 `WORKER_ENABLED=false` 기본값과 실제 개발 환경은 유지한다.
 - QUEUED → LEASED → DONE/FAILED. SELECT FOR UPDATE SKIP LOCKED로 TRIAGE부터 할당한다.
 - 임대 30초, 최대 3회. 5초 주기로 확인하며 재시도 가능하면 QUEUED로 돌린다.
 - 대기만 하는 작업도 운영상 180초 후 실패로 끝내 입력 보관을 제한한다. 모델 확률 기준값과는 무관한 보관 한도다.
@@ -71,6 +75,13 @@ OUT 문장은 risk/evidence와 관련 확률을 NULL로 저장한다. IS_CLAIM�
 BM25는 확률이 아니며 SIMILARITY DECIMAL(12,4)에 원래 점수로 저장한다.
 근거는 요청 IDX 버전과 연결된 EVIDENCE_DOCUMENT를 참조해야 한다.
 모델 버전은 양수인 실제 MODEL_VERSION 키이며 M1/M2/IDX 종류도 일치해야 한다.
+
+ANSWER의 재실행 M1은 요청 행 잠금 아래 EMERGENCY_RESULT가 SQL NULL일 때만 저장한다.
+이미 성공한 TRIAGE의 확률·버전·alert는 ANSWER로 덮어쓰지 않는다. 이후 정상 TRIAGE가 도착하면
+기존 TRIAGE 처리처럼 모델 결과를 갱신하되, 앞서 규칙/재실행 M1이 올린 119 안내는 해제하지 않는다.
+TRIAGE 실패 뒤 ANSWER로 M1을 확보했다면 공개 결과에 확률을 제공하고 '규칙 안내만 가능'이라고 표시하지 않는다.
+서비스 기준값은 워커의 `WORKER_M1_ALERT_THRESHOLD=0.40` 설정이다(PR #46).
+백엔드는 이를 고정하지 않고 실제 반환된 threshold와 alert의 일관성을 검증한다.
 
 RESULT_META 허용 값은 서버가 만든 producer/reason/llm_state/llm_reason/rule_ids/ephemeral,
 최대 3개 leased_workers와 검증된 error_code/latency_ms다. 워커의 자유 문구 message는 저장하지 않는다.
@@ -112,6 +123,8 @@ OUT 답변에는 검사 범위 밖 경고를 제공한다. 잘린 결과에는 �
 DOCKER_BUILDKIT=0 docker build --target build --memory=768m --memory-swap=768m \
   --cpu-period=100000 --cpu-quota=100000 --tag guardrail-backend:worker-build backend
 python3 -B backend/tests/worker_integration.py
+# PR #54 변경만 집중 검증 (동일 build 이미지 사용, 격리 DB·모의 결과)
+python3 -B backend/tests/worker_m1_integration.py
 ```
 
 통합 스크립트는 동일 MariaDB 인스턴스 안에 이름이 고유한 격리 DB·전용 DB 계정을 만든다.
@@ -123,11 +136,12 @@ workerTestServer와 모의 클라이언트는 src/test에만 있으며 운영 bo
 
 ## 후속 협의
 
-- ANSWER에서 M1을 재실행해도 그 확률·alert·M1 버전은 현재 워커 응답에 없다. 해당 결과는 임의 추정하지 않는다.
-  별도로 도착하는 TRIAGE alert는 늦어도 119 안내에 반영하며 기존 안내를 취소하지 않는다.
+- PR #54의 ANSWER 재실행 M1 선택 필드를 지원한다. 워커 설정과 실제 모델 검증은 별도 준비한다.
 - 현재 워커는 M2 ONNX와 meta.json의 유형별 임계값을 지원한다. 실제 파일 준비와 추론은 별도 검증이 필요하다.
 - 가짜 워커의 버전 0은 실제 DB FK에 저장할 수 없다. 운영 버전을 등록·승격하고 VersionWatcher가 반환한
   양수 DB ID로 매핑해야 한다. 파일 경로·해시 확인과 워커 VM의 파일 배치는 별도 준비한다.
 - Java 응급 규칙은 기존 구현을 유지했다. ai/rules/emergency_rules.json v0와 패턴의 완전한 일치는 별도 점검이 필요하다.
+  PR #57은 워커 scope 판단 v1 변경이며 Java 119 규칙 변경이 아니다. R1/R3/R4 상세 기준서와
+  현재 7개 Java 규칙/팀 v0 전체 규칙의 정합성은 [최종 연동 기록](ai-final-compatibility.md)을 참고한다.
 - 개발 mock_server의 형식 오류 799는 주석의 서버 적용 지침에 따라 공통 400/601로 처리한다.
 - SSE와 메시지 브로커는 미구현이다. heartbeat·모델/근거 적재 API는 MLOps 코드에 있으며 실제 모델 실행은 미검증이다.
