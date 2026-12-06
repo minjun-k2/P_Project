@@ -59,9 +59,10 @@ backend/infra 문서의 기존 변수도 함께 확인해야 한다. 실제 키/
 
 - 질문 없는 PASTE는 접수하되 `QUESTIONLESS_WORKER_UNSUPPORTED`로 끝낸다. 현재 워커가 빈 질문으로
   M1을 돌리고 질문만으로 scope를 판단하므로 지원된다고 간주할 수 없다. 기존 동작을 유지한다.
-- ANSWER에서 M1을 재실행하지만 emergency와 M1 ID는 결과에서 빠진다. 별도 TRIAGE가 실패하면
-  재실행에서 감지한 응급 안내를 서버가 복원할 수 없다. AI 담당이 응답 계약을 확장한 뒤 양쪽 구현을 맞춰야 한다.
-  임의로 combined_flag를 M1 확률이나 alert로 변환하지 않는다.
+- 후속 PR #54와 백엔드 호환 수정으로 ANSWER의 선택 emergency/M1 ID를 지원한다.
+  워커 `WORKER_ANSWER_M1=1`일 때만 전송되며, 저장된 TRIAGE가 있으면 해당 값을 유지한다.
+  상세 동시 처리·응급 규칙 제한은 [최종 연동 기록](ai-final-compatibility.md)을 참고한다.
+  combined_flag를 M1 확률이나 alert로 변환하지 않는다.
 - 내부 협의서 4-3의 `/internal/worker-heartbeats`와 실제 `/internal/mlops/heartbeat`가 다르다.
   SSE 문서와 실제 모바일 폴링도 다르다. 기존 공개 API와 실제 client.py 경로를 기준으로 한다.
 - M1은 보정된 softmax(logits / temperature + bias)를 반환한다. 최신 WORKER_M1_ALERT_THRESHOLD

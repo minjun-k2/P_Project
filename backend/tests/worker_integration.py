@@ -135,7 +135,7 @@ def answer(worker,task,scope='IN'):
     return b
 
 
-def run_server(llm,enabled=True,forbid_llm=False):
+def run_server(llm,enabled=True,forbid_llm=False,startup_timeout=120):
     global BASE,container_created
     if container_created:
         subprocess.run(['docker','rm','--force',CONTAINER],stdout=subprocess.DEVNULL,check=True)
@@ -161,7 +161,7 @@ def run_server(llm,enabled=True,forbid_llm=False):
     def healthy():
         try: return request('GET','/actuator/health',timeout=2)[1].get('status')=='UP'
         except Exception: return False
-    try: wait_for(healthy,'Test server startup',120)
+    try: wait_for(healthy,'Test server startup',startup_timeout)
     except Exception:
         logs=subprocess.run(['docker','logs',CONTAINER],capture_output=True,text=True)
         fd=os.open(TEMP/'server-error.log',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)

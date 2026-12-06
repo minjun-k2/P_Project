@@ -50,7 +50,7 @@ public class WorkerResultReader {
             reason="CHECK_COMPLETED"; message="자체 검사가 완료되었습니다. 검사 결과는 의료진의 진단을 대체하지 않습니다."; performed=true;
             if(WorkerTaskService.truth(row.get("TRUNCATED")))
                 message="앞부분 최대 20문장만 검사했습니다. 이후 내용은 검사하지 않았으며 안전을 보장하지 않습니다.";
-            if(triage!=null && "FAILED".equals(triage.get("STATUS")))
+            if(triage!=null && "FAILED".equals(triage.get("STATUS")) && !m1.isObject())
                 message+=" 응급 모델 검사는 완료하지 못했으므로 응급 단어 안내만 제공할 수 있습니다.";
         } else {
             reason=paste?meta.path("reason").asText("WORKER_FAILED"):answerTask==null && (triage==null || !"FAILED".equals(triage.get("STATUS")))
