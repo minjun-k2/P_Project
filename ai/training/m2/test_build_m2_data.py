@@ -63,6 +63,31 @@ class QuestionTest(unittest.TestCase):
         self.assertNotIn("IMMEDIATE", levels)
         self.assertEqual(levels, {"AIHUB", "GENERAL"})
 
+    def test_pair_question_matches_119_style(self):
+        a = types.SimpleNamespace(**{**vars(ARGS), "p_low119": 0.0, "pair_low119": 1.0})
+        got = {b.pick_pair_question(self.POOL, self.R, random.Random(0), random.Random(1), a) for _ in range(20)}
+        self.assertEqual(got, {("119 일반", "119", "GENERAL")})     # 위험 쪽(119 즉시)과 같은 문체
+
+    def test_pair_question_keeps_main_rng(self):
+        # 짝 질문을 바꿔도 주 무작위 수는 예전(pick_question 'low')과 똑같이 소비한다 → 다른 줄은 그대로
+        a = types.SimpleNamespace(**{**vars(ARGS), "p_low119": 0.3, "pair_low119": 1.0})
+        old, new = random.Random(7), random.Random(7)
+        for _ in range(30):
+            b.pick_question(self.POOL, self.R, old, a, "low")
+            b.pick_pair_question(self.POOL, self.R, new, random.Random(3), a)
+        self.assertEqual(old.getstate(), new.getstate())
+
+    def test_pair_question_off_is_old_behaviour(self):
+        a = types.SimpleNamespace(**{**vars(ARGS), "p_low119": 0.5, "pair_low119": 0.0})
+        olds = [b.pick_question(self.POOL, self.R, r, a, "low") for r in [random.Random(5)] for _ in range(20)]
+        news = [b.pick_pair_question(self.POOL, self.R, r, random.Random(9), a) for r in [random.Random(5)] for _ in range(20)]
+        self.assertEqual(olds, news)
+
+    def test_pair_question_falls_back_without_low119(self):
+        pool = {**self.POOL, "low119": []}
+        a = types.SimpleNamespace(**{**vars(ARGS), "pair_low119": 1.0})
+        self.assertEqual(b.pick_pair_question(pool, self.R, random.Random(0), random.Random(1), a)[2], "AIHUB")
+
 
 if __name__ == "__main__":
     unittest.main()
