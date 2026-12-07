@@ -1,4 +1,5 @@
 """predict_m2.py 시험: 근거 검색 → 입력 맞추기 → M2 통과 → compare_gpt --team_preds 표. 지어낸 문장 · 가짜 모델만 쓴다.
+변환 폴더(int8 ONNX · 서비스 판정) 시험은 test_export_m2_onnx의 아주 작은 M2 폴더를 쓴다(onnx · onnxruntime · tokenizers 필요).
 
 실행: 저장소 루트에서  python -m pytest -q ai/training/m2/test_predict_m2.py
 """
@@ -11,7 +12,8 @@ import pytest
 torch = pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 from m2_evidence import M2InputBuilder  # noqa: E402
-from predict_m2 import RISK_API, VERDICT_API, M2Predictor, summary, to_frame  # noqa: E402
+import predict_m2  # noqa: E402
+from predict_m2 import RISK_API, VERDICT_API, M2Predictor, OnnxM2Predictor, is_export_dir, summary, to_frame  # noqa: E402
 from search_evidence import Hit  # noqa: E402
 
 
@@ -71,3 +73,43 @@ def test_frame_matches_compare_gpt_and_has_no_text(predictor):
     assert not any(df[c].astype(str).str.contains("아스피린").any() for c in df.columns)   # 원문 없음
     s = summary(df, [1, 4])
     assert s["accuracy"] == 1.0 and s["n"] == 2 and set(s["latency_ms"]) == {"mean", "p50", "p95"}
+
+
+# ---------------------------------------------------------------- 변환 폴더 (서비스와 같은 판정)
+from test_export_m2_onnx import QUESTIONS, SENTENCES, exported, need  # noqa: E402, F401
+
+
+@need
+def test_export_dir_is_detected(exported, tmp_path):  # noqa: F811
+    assert is_export_dir(exported["out"]) and not is_export_dir(exported["src"]) and not is_export_dir(tmp_path)
+
+
+@need
+def test_onnx_predictor_uses_service_judgement(exported):  # noqa: F811
+    import analyze_m2_errors as az
+
+    p = OnnxM2Predictor(exported["out"], FakeSearcher())
+    qs, ss = [QUESTIONS[0], QUESTIONS[1]], [SENTENCES[0][0], "아스피린은 그냥 끊으세요"]
+    out = p.predict_batch(qs, ss, ["M1 즉시 119 90% · 빠른 진료 5% · 일반 5%", ""])
+    probs = np.stack([o.risk_probs for o in out])
+    top, flagged, shown = az.judge(probs, p.thresholds)                       # 틀린 문제 분석 · 워커와 같은 판정
+    assert [o.pred_label for o in out] == shown.tolist() and [o.flagged for o in out] == flagged.tolist()
+    assert [o.pred_argmax for o in out] == top.tolist()
+    assert out[0].evidence_ids == [] and out[1].evidence_ids == ["E-0000001"]  # 기준 미만 근거는 버림
+    assert all(o.latency_ms > 0 and abs(o.risk_probs.sum() - 1) < 1e-5 for o in out)
+    df = to_frame(["T-1", "T-2"], out)
+    assert {"pred_argmax", "flagged"} <= set(df.columns)
+    assert not any(df[c].astype(str).str.contains("아스피린").any() for c in df.columns)   # 원문 없음
+
+
+@need
+def test_main_with_export_dir(exported, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    out = tmp_path / "preds.parquet"
+    monkeypatch.setattr(sys, "argv", ["predict_m2.py", "--model_dir", str(exported["out"]), "--smoke", "--no_evidence",
+                                      "--threads", "1", "--out", str(out)])
+    predict_m2.main()
+    meta = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
+    assert meta["kind"].startswith("export") and meta["thresholds"] == exported["meta"]["thresholds"]
+    assert meta["model_sha256"] == exported["meta"]["files"]["model.onnx"] and meta["n"] == 5

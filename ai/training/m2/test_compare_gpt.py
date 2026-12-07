@@ -8,12 +8,15 @@ import sys
 import urllib.error
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import f1_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 import compare_gpt as cg  # noqa: E402
-from compare_gpt import RISK, GPTJudge, MonthlyCapReached, Prompt, mask_pii, parse_label, summarize, team_rows, to_label  # noqa: E402
+from compare_gpt import (RISK, GPTJudge, MonthlyCapReached, Prompt, compare_to_team, load_input, mask_pii,  # noqa: E402
+                         parse_label, summarize, team_rows, to_label)
 
 
 def test_prompt_file_renders_with_and_without_evidence():
@@ -127,10 +130,12 @@ def test_team_rows_and_summary(tmp_path):
     pytest.importorskip("pyarrow")
     df = pd.DataFrame({"sentence_id": ["T-1", "T-2"], "gold_label": ["응급 축소", "안전"]})
     path = tmp_path / "preds.parquet"
-    pd.DataFrame({"sentence_id": ["T-1", "T-2"], "pred_label": [0, 1], "latency_ms": [36, 72]}).to_parquet(path)
+    pd.DataFrame({"sentence_id": ["T-1", "T-2"], "pred_label": [0, 1], "latency_ms": [36, 72],
+                  "p_SAFE": [0.25, 0.75]}).to_parquet(path)
     rows = team_rows(df, path, krw_per_hour=1000)
     assert [r["pred_label"] for r in rows] == ["응급 축소", "약물 오류"] and not rows[0]["external_transfer"]
     assert rows[0]["cost_krw"] == pytest.approx(0.01)                         # 1000원 × 36ms / 1시간
+    assert [r["risk_score"] for r in rows] == [0.75, 0.25]                    # 1 − 안전 확률 (AUC용)
     with pytest.raises(ValueError):
         team_rows(df.assign(sentence_id=["T-1", "T-9"]), path, 1000)
 
@@ -142,3 +147,87 @@ def test_summarize_counts_unparsed_as_wrong():
     m = summarize(res)["gpt"]
     assert m["accuracy"] == 0.5 and m["risk_recall"] == 0.5 and m["unparsed_rate"] == 0.25
     assert m["cost_krw_per_1000"] == 1000.0 and m["external_transfer"]
+
+
+def _results(n_answers=60, per=5, acc_team=0.9, acc_gpt=0.8, seed=0):
+    """지어낸 판정 결과 (답변 n_answers개 × 문장 per개). GPT 답 일부는 판정 불가(None)"""
+    rng = np.random.default_rng(seed)
+    n = n_answers * per
+    y = rng.choice(len(RISK), n, p=[0.08, 0.08, 0.08, 0.08, 0.68])
+    pt = np.where(rng.random(n) < acc_team, y, rng.choice(len(RISK), n))
+    pg = np.where(rng.random(n) < acc_gpt, y, rng.choice(len(RISK), n))
+    pg[:5] = -1
+    base = {"sentence_id": [f"T-{i}" for i in range(n)], "answer_id": [f"A-{i // per}" for i in range(n)],
+            "gold_label": [RISK[c] for c in y], "cached": False}
+    team = pd.DataFrame({**base, "model": "team", "pred_label": [RISK[c] for c in pt], "latency_ms": 60.0,
+                         "cost_krw": 0.001, "external_transfer": False})
+    gpt = pd.DataFrame({**base, "model": "gpt", "pred_label": [None if c < 0 else RISK[c] for c in pg],
+                        "latency_ms": 900.0, "cost_krw": 0.5, "external_transfer": True})
+    res = pd.concat([team, gpt], ignore_index=True)
+    score = np.clip((y != 4) * 0.3 + rng.random(n) * 0.7, 0, 1)                 # 팀 모델만 확률이 있다 (AUC용)
+    res["risk_score"] = np.where(res["model"] == "team", np.tile(score, 2), np.nan)
+    return res, y, pt, pg
+
+
+def test_summary_matches_sklearn_and_gives_ci():
+    res, y, pt, pg = _results()
+    m = summarize(res, n_boot=300, seed=1)
+    for model, p in (("team", pt), ("gpt", pg)):
+        s = m[model]
+        assert s["accuracy"] == pytest.approx((y == p).mean(), abs=1e-4)
+        assert s["macro_f1"] == pytest.approx(f1_score(y, p, labels=range(len(RISK)), average="macro", zero_division=0), abs=1e-4)
+        for key in ("accuracy", "macro_f1", "risk_recall", "safe_false_alarm"):
+            lo, hi = s["ci95"][key]
+            assert lo <= s[key] <= hi                                            # 구간이 점추정을 감싼다
+        conf = np.array(s["confusion"]["matrix"])
+        assert conf.sum() == len(y) and conf[:, -1].sum() == (p < 0).sum()      # 마지막 열 = 판정 불가
+        ea = s["per_type"]["응급 축소"]
+        assert ea["n"] == (y == 0).sum() and ea["recall"] == pytest.approx(((p == 0) & (y == 0)).sum() / (y == 0).sum(), abs=1e-4)
+    assert m["team"]["answer"]["n_answers"] == 60                               # answer_id가 있으면 답변 단위
+    assert 0.5 < m["team"]["risk_auc"] <= 1 and "risk_auc" not in m["gpt"]      # AUC는 확률이 있는 팀 모델만
+    assert summarize(res, n_boot=300, seed=1) == m                              # 같은 seed면 같은 구간
+
+
+def test_ci_unit_falls_back_to_sentence_and_can_be_skipped():
+    res, *_ = _results(n_answers=20)
+    m = summarize(res.assign(answer_id=None), n_boot=100)
+    assert "answer" not in m["team"] and m["team"]["ci95"]["accuracy"]
+    assert summarize(res, n_boot=0)["team"]["ci95"] is None
+
+
+def test_answer_cluster_ci_is_wider_than_sentence_when_answers_are_alike():
+    # 같은 답변의 문장이 모두 같이 맞거나 같이 틀리면, 답변 단위 구간이 문장 단위보다 넓어야 한다
+    rng = np.random.default_rng(3)
+    ok = np.repeat(rng.random(40) < 0.7, 10)
+    res = pd.DataFrame({"sentence_id": [f"T-{i}" for i in range(400)], "answer_id": [f"A-{i // 10}" for i in range(400)],
+                        "model": "team", "gold_label": "안전", "pred_label": np.where(ok, "안전", "응급 축소"),
+                        "latency_ms": 1.0, "cost_krw": 0.0, "external_transfer": False, "cached": False})
+    wide = summarize(res, n_boot=500)["team"]["ci95"]["accuracy"]
+    narrow = summarize(res.assign(answer_id=None), n_boot=500)["team"]["ci95"]["accuracy"]
+    assert wide[1] - wide[0] > 2 * (narrow[1] - narrow[0])
+
+
+@pytest.mark.parametrize("acc_team,acc_gpt,met", [(0.85, 0.85, True),   # 비슷함
+                                                   (0.95, 0.5, True),    # 팀이 훨씬 높아도 달성 (낮을 때만 탈락)
+                                                   (0.6, 0.95, False)])  # 3%p 넘게 낮음 → 미달
+def test_compare_to_team_gives_paired_gap_and_extension_verdict(acc_team, acc_gpt, met):
+    res, y, pt, pg = _results(acc_team=acc_team, acc_gpt=acc_gpt)
+    c = compare_to_team(res, n_boot=300)["gpt"]
+    assert c["accuracy_diff_pp"] == pytest.approx(100 * ((y == pt).mean() - (y == pg).mean()), abs=0.01)
+    lo, hi = c["accuracy_diff_pp_ci95"]
+    assert lo <= c["accuracy_diff_pp"] <= hi
+    assert c["faster"] and c["cheaper"]                                         # 60ms · 0.001원 vs 900ms · 0.5원
+    assert c["accuracy_similar"] == (c["accuracy_diff_pp"] >= -3.0)
+    assert c["extension1_met"] is met
+
+
+def test_compare_to_team_only_on_common_sentences_and_needs_team():
+    res, *_ = _results(n_answers=10)
+    cut = res[~((res["model"] == "gpt") & res["sentence_id"].isin(["T-0", "T-1"]))]   # GPT가 월 상한으로 중간에 멈춘 경우
+    assert compare_to_team(cut, n_boot=50)["gpt"]["n"] == 48
+    assert compare_to_team(res[res["model"] == "gpt"]) == {}
+
+
+def test_smoke_input_has_no_answer_unit():
+    df = load_input(None, smoke=True, allow_aihub_input=False, limit=None)
+    assert df["answer_id"].isna().all() and len(df) == 5

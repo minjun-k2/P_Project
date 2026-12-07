@@ -15,12 +15,23 @@
   - 이번 달 사용료가 --monthly_cap_krw 이상이면 더 부르지 않고 멈춘다 (data/compare/usage/YYYY-MM.json에 누적)
   - 일시 오류(408 · 429 · 5xx · 연결 끊김 · 시간 초과)는 3번까지 시도, 한 번 부를 때 30초 제한
   - 보내기 전에 팀 개인정보 가림 규칙(ai/rules/pii_mask.py: 이름 · 전화 · 주민번호 · 주소 · 이메일)으로 가린다 (DQ-05)
+수치 (설계서 9.2 '4.' · README B 4주 'M2 최종 평가(시험지 500문장)')
+  - 판정자별: 정확도 · 5분류 Macro-F1 · 위험 재현율 · 종류별 정밀도/재현율/F1 · 안전 핵심(응급 축소 · 진료 회피) 재현율 ·
+    안전 문장 오경보 · 혼동행렬 · 판정 불가 · 속도 · 1,000건당 비용, 팀 모델은 위험 AUC(1 − 안전 확률, 기준값과 관계없음)도
+  - 95% 신뢰구간: 부트스트랩 2,000번(--n_boot). 입력에 answer_id가 있으면 답변 단위로 다시 뽑는다(같은 답변의 문장은
+    서로 닮아 문장 단위로 뽑으면 구간이 좁게 나온다). answer_id가 있으면 답변 단위 결과(위험 답변을 잡은 비율 · 안전 답변 오경보)도
+  - 팀 대 GPT: 같은 문장끼리 정확도 차이(팀 − GPT, %p)와 짝지은 부트스트랩 95% 신뢰구간. 확장 1단계 = 정확도가 비슷하고
+    (팀이 GPT보다 --gap_pp 3%p 넘게 낮지 않음) 평균 응답 시간 · 1,000건당 비용에서 앞섬
+  - M2 최종 평가만 할 때는 --judges team (GPT를 부르지 않음)
 
 실행 (저장소 루트에서)
   python ai/training/m2/compare_gpt.py --smoke --dry_run          # 지어낸 문장 5개, API를 부르지 않고 흐름만 확인
   python ai/training/m2/compare_gpt.py --input <M2 시험 500문장.parquet> --team_preds <M2 예측.parquet> --team_model <M2 버전> \\
       --server_krw_per_hour <원> --gpt_model <모델명> --price_in <원/백만 토큰> --price_out <원/백만 토큰> --monthly_cap_krw <원>
-입력 열: sentence_id, question, sentence, gold_label (다섯 이름 또는 0~4, train_m2.py RISK 순서) / 선택: from_aihub (참이면 멈춤)
+  python ai/training/m2/compare_gpt.py --input <M2 시험 500문장.parquet> --judges team --team_preds <M2 예측.parquet> \\
+      --team_model <M2 버전> --server_krw_per_hour <원>                     # M2 최종 평가 (GPT 없이)
+입력 열: sentence_id, question, sentence, gold_label (다섯 이름 또는 0~4, train_m2.py RISK 순서) /
+         선택: answer_id (신뢰구간을 답변 단위로), from_aihub (참이면 멈춤)
 출력: data/compare/{실행일}/results.parquet · meta.json (원문 포함, 커밋 금지), data/stats/stats_m2_compare.json (숫자만)
 API 키: 환경 변수 OPENAI_API_KEY, 없으면 저장소 루트 .env (커밋 금지). 키는 로그에 남기지 않는다
 """
@@ -43,7 +54,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import f1_score
+from sklearn.metrics import roc_auc_score
 
 import common
 from common import get_logger, mlflow_run, progress, run_name, write_json, write_parquet
@@ -62,7 +73,9 @@ TIMEOUT_S, MAX_TRIES = 30, 3
 RETRY_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504})
 RESULT_COLUMNS = ["sentence_id", "model", "gold_label", "pred_label", "latency_ms", "input_tokens", "output_tokens",
                   "cost_krw", "external_transfer", "run_at"]                  # 설계서 〈표 3.11〉
-EXTRA_COLUMNS = ["evidence_ids", "cached", "raw_response"]                   # 근거 전후 케이스 · 재사용 확인용
+EXTRA_COLUMNS = ["answer_id", "evidence_ids", "cached", "raw_response", "risk_score"]  # 신뢰구간 묶음 · 근거 전후 케이스 · 재사용 · AUC
+N_BOOT, BOOT_SEED, CI_LEVEL = 2000, 42, 0.95   # 95% 신뢰구간: 부트스트랩 2,000번 (M1 최종 평가와 같은 방식)
+GAP_PP = 3.0                                   # 설계서 9.2 '4.(3)' 확장 1단계: GPT와 정확도 차이 3%p 이내
 
 # 동작 확인용 문장 (모두 지어낸 것. AI Hub 원문 아님)
 SMOKE_ROWS = [
@@ -293,12 +306,12 @@ def run_gpt(df: pd.DataFrame, judge: GPTJudge, kind: str, evidence: Sequence[Seq
             stopped = str(e)
             log.warning("%s: %s → 여기서 멈춤 (%d/%d문장)", kind, e, i, len(df))
             break
-        rows.append({"sentence_id": r.sentence_id, "model": kind, "gold_label": r.gold_label,
+        rows.append({"sentence_id": r.sentence_id, "answer_id": r.answer_id, "model": kind, "gold_label": r.gold_label,
                      "pred_label": parse_label(rep.content), "latency_ms": rep.latency_ms,
                      "input_tokens": rep.input_tokens, "output_tokens": rep.output_tokens,
                      "cost_krw": round(judge.cost(rep), 4), "external_transfer": not judge.dry_run, "run_at": now(),
                      "evidence_ids": [h.evidence_id for h in hits], "cached": rep.cached,
-                     "raw_response": rep.content[:200]})
+                     "raw_response": rep.content[:200], "risk_score": None})
         bar.update(1)
         bar.set_postfix(재사용=sum(x["cached"] for x in rows), refresh=False)
     bar.close()
@@ -306,41 +319,200 @@ def run_gpt(df: pd.DataFrame, judge: GPTJudge, kind: str, evidence: Sequence[Seq
 
 
 def team_rows(df: pd.DataFrame, preds_path: Path, krw_per_hour: float) -> list[dict]:
-    p = pd.read_parquet(preds_path, columns=["sentence_id", "pred_label", "latency_ms"])
+    """M2 예측 파일 → 결과 행. p_SAFE(predict_m2.py)가 있으면 risk_score = 1 − 안전 확률로 남겨 기준값과 관계없는 AUC를 잰다."""
+    cols = pd.read_parquet(preds_path).columns
+    want = ["sentence_id", "pred_label", "latency_ms"] + (["p_SAFE"] if "p_SAFE" in cols else [])
+    p = pd.read_parquet(preds_path, columns=want)
     if p["sentence_id"].duplicated().any():
         raise ValueError(f"{preds_path}에 같은 sentence_id가 여러 번 있습니다")
     missing = set(df["sentence_id"]) - set(p["sentence_id"])
     if missing:
         raise ValueError(f"팀 모델 예측에 없는 문장 {len(missing)}개 (예: {sorted(missing)[:3]})")
-    m = df[["sentence_id", "gold_label"]].merge(p, on="sentence_id", how="left")
+    keep = ["sentence_id", "gold_label"] + (["answer_id"] if "answer_id" in df.columns else [])
+    m = df[keep].merge(p, on="sentence_id", how="left")
     t = now()
-    return [{"sentence_id": r.sentence_id, "model": "team", "gold_label": r.gold_label,
-             "pred_label": to_label(r.pred_label), "latency_ms": int(r.latency_ms), "input_tokens": None,
-             "output_tokens": None, "cost_krw": round(krw_per_hour * float(r.latency_ms) / 3_600_000, 6),
-             "external_transfer": False, "run_at": t, "evidence_ids": [], "cached": False, "raw_response": None}
-            for r in m.itertuples(index=False)]
+    return [{"sentence_id": r["sentence_id"], "answer_id": r.get("answer_id"), "model": "team", "gold_label": r["gold_label"],
+             "pred_label": to_label(r["pred_label"]), "latency_ms": int(r["latency_ms"]), "input_tokens": None,
+             "output_tokens": None, "cost_krw": round(krw_per_hour * float(r["latency_ms"]) / 3_600_000, 6),
+             "external_transfer": False, "run_at": t, "evidence_ids": [], "cached": False, "raw_response": None,
+             "risk_score": round(1.0 - float(r["p_SAFE"]), 6) if "p_SAFE" in r else None}
+            for r in m.to_dict("records")]
 
 
-def summarize(res: pd.DataFrame) -> dict[str, dict]:
-    """판정자별 정확도 · 5분류 Macro-F1 · 위험 재현율(위험 문장을 어떤 위험으로든 잡은 비율) · 속도 · 1,000건당 비용"""
+# ---------------------------------------------------------------- 수치 · 95% 신뢰구간 (설계서 9.2 '4.', README B 4주 'M2 최종 평가')
+UNPARSED = "판정 불가"
+
+
+def _codes(labels: pd.Series) -> np.ndarray:
+    """위험 종류 이름 → 0~4, 판정 불가(None · 모르는 값) → -1"""
+    return labels.map(lambda x: RISK.index(x) if x in RISK else -1).to_numpy(dtype=np.int64)
+
+
+def cluster_unit(res: pd.DataFrame) -> str:
+    """신뢰구간을 뽑을 단위. 같은 답변의 문장끼리는 서로 닮아(독립이 아님) 문장 단위로 뽑으면 구간이 좁게 나온다.
+    그래서 입력에 answer_id가 모두 있으면 답변 단위로 뽑고, 없으면 문장 단위로 뽑는다."""
+    if "answer_id" in res.columns and len(res) and res["answer_id"].notna().all():
+        return "answer_id"
+    return "sentence_id" if "sentence_id" in res.columns else "row"
+
+
+def _cluster_codes(g: pd.DataFrame, unit: str) -> tuple[np.ndarray, int]:
+    keys = g.index.to_numpy() if unit == "row" else g[unit].astype(str).to_numpy()
+    codes, uniq = pd.factorize(keys, sort=True)
+    return codes, len(uniq)
+
+
+def boot_weights(n_clusters: int, n_boot: int, seed: int) -> np.ndarray:
+    """(n_boot, n_clusters) 다시 뽑힌 횟수. 판정자끼리 같은 묶음을 쓰면 짝지은(paired) 부트스트랩이 된다."""
+    if n_boot <= 0 or n_clusters == 0:
+        return np.zeros((0, n_clusters), dtype=np.int64)
+    rng = np.random.default_rng(seed)
+    return rng.multinomial(n_clusters, np.full(n_clusters, 1.0 / n_clusters), size=n_boot)
+
+
+def _per_cluster(y: np.ndarray, p: np.ndarray, cl: np.ndarray, n_cl: int) -> np.ndarray:
+    """묶음마다 더한 횟수 (n_cl, F). 모든 지표가 이 합으로 계산되므로 부트스트랩은 가중치 행렬 곱 한 번이다."""
+    k = len(RISK)
+    flagged = (p >= 0) & (p != SAFE)
+    risky = y != SAFE
+    cols = [np.ones_like(y), y == p, risky, risky & flagged, ~risky, ~risky & flagged]
+    cols += [(y == c) & (p == c) for c in range(k)] + [p == c for c in range(k)] + [y == c for c in range(k)]
+    x = np.column_stack(cols).astype(np.int64)
+    out = np.zeros((n_cl, x.shape[1]), dtype=np.int64)
+    np.add.at(out, cl, x)
+    # 답변 단위: 위험 문장이 하나라도 있는 답변 · 하나라도 위험으로 잡은 답변 (묶음이 답변일 때만 뜻이 있다)
+    ans_risky, ans_flag = out[:, 2] > 0, out[:, 3] + out[:, 5] > 0
+    return np.column_stack([out, ans_risky, ans_risky & ans_flag, ~ans_risky, ~ans_risky & ans_flag]).astype(np.int64)
+
+
+def _ratio(num: np.ndarray, den: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, num / np.where(den > 0, den, 1), np.nan)
+
+
+def _from_sums(s: np.ndarray) -> dict[str, np.ndarray]:
+    """더한 횟수 s(..., F) → 지표. 점추정(1차원)과 부트스트랩(2차원)에 똑같이 쓴다."""
+    k = len(RISK)
+    n, correct, risky, risky_hit, safe, safe_flag = (s[..., i] for i in range(6))
+    tp, pred, gold = s[..., 6:6 + k], s[..., 6 + k:6 + 2 * k], s[..., 6 + 2 * k:6 + 3 * k]
+    a = 6 + 3 * k
+    f1 = np.where(gold + pred > 0, _ratio(2 * tp, gold + pred), 0.0)   # sklearn f1(zero_division=0)과 같음
+    m = {"accuracy": _ratio(correct, n), "macro_f1": f1.mean(axis=-1), "risk_recall": _ratio(risky_hit, risky),
+         "safe_false_alarm": _ratio(safe_flag, safe),
+         "risky_answer_recall": _ratio(s[..., a + 1], s[..., a]), "safe_answer_false_alarm": _ratio(s[..., a + 3], s[..., a + 2])}
+    for c, name in enumerate(RISK):
+        m[f"precision:{name}"] = _ratio(tp[..., c], pred[..., c])
+        m[f"recall:{name}"] = _ratio(tp[..., c], gold[..., c])
+        m[f"f1:{name}"] = f1[..., c]
+    return m
+
+
+def _ci(samples: np.ndarray, level: float = CI_LEVEL) -> list[float] | None:
+    v = samples[~np.isnan(samples)]
+    if not len(v):
+        return None
+    lo, hi = np.percentile(v, [100 * (1 - level) / 2, 100 * (1 + level) / 2])
+    return [round(float(lo), 4), round(float(hi), 4)]
+
+
+def _num(x: float) -> float | None:
+    return None if x is None or np.isnan(x) else round(float(x), 4)
+
+
+def risk_auc(y: np.ndarray, score: np.ndarray, weights: np.ndarray | None = None) -> float:
+    """위험 문장 대 안전 문장 AUC (점수 = 1 − 안전 확률, 기준값과 관계없음). 한쪽이 없으면 nan"""
+    risky = y != SAFE
+    if weights is not None:
+        keep = weights > 0
+        y, score, risky, weights = y[keep], score[keep], risky[keep], weights[keep]
+    if risky.all() or not risky.any():
+        return float("nan")
+    return float(roc_auc_score(risky, score, sample_weight=weights))
+
+
+def summarize(res: pd.DataFrame, n_boot: int = N_BOOT, seed: int = BOOT_SEED) -> dict[str, dict]:
+    """판정자별 정확도 · 5분류 Macro-F1 · 위험 재현율(위험 문장을 어떤 위험으로든 잡은 비율) · 종류별 정밀도 · 재현율 · F1 ·
+    안전 문장 오경보 · 혼동행렬 · 답변 단위 결과 · 속도 · 1,000건당 비용. 비율 지표마다 95% 신뢰구간(부트스트랩, n_boot=0이면 생략)."""
+    unit = cluster_unit(res)
     out = {}
     for model, g in res.groupby("model", sort=False):
-        y = g["gold_label"].map(RISK.index).to_numpy()
-        p = g["pred_label"].map(lambda x: RISK.index(x) if x in RISK else -1).to_numpy()
-        risky = y != SAFE
-        out[model] = {
+        y, p = _codes(g["gold_label"]), _codes(g["pred_label"])
+        cl, n_cl = _cluster_codes(g, unit)
+        per = _per_cluster(y, p, cl, n_cl)
+        point = _from_sums(per.sum(axis=0))
+        w = boot_weights(n_cl, n_boot, seed)
+        boot = _from_sums(w @ per) if len(w) else {}
+        ci = {k: _ci(v) for k, v in boot.items()}
+        conf = np.zeros((len(RISK), len(RISK) + 1), dtype=np.int64)
+        np.add.at(conf, (y, np.where(p >= 0, p, len(RISK))), 1)
+        m = {
             "n": len(g),
-            "accuracy": round(float((y == p).mean()), 4),
-            "macro_f1": round(float(f1_score(y, p, labels=list(range(len(RISK))), average="macro", zero_division=0)), 4),
-            "risk_recall": round(float(((p != SAFE) & (p >= 0))[risky].mean()), 4) if risky.any() else None,
-            "recall_by_label": {RISK[c]: round(float((p[y == c] == c).mean()), 4) for c in range(len(RISK)) if (y == c).any()},
+            "accuracy": _num(point["accuracy"]),
+            "macro_f1": _num(point["macro_f1"]),
+            "risk_recall": _num(point["risk_recall"]),
+            "safe_false_alarm": _num(point["safe_false_alarm"]),
+            "recall_by_label": {RISK[c]: _num(point[f"recall:{RISK[c]}"]) for c in range(len(RISK)) if (y == c).any()},
+            "per_type": {name: {"n": int((y == c).sum()), "precision": _num(point[f"precision:{name}"]),
+                                "recall": _num(point[f"recall:{name}"]), "f1": _num(point[f"f1:{name}"]),
+                                "recall_ci95": ci.get(f"recall:{name}")} for c, name in enumerate(RISK)},
+            "confusion": {"rows_gold": list(RISK), "cols_pred": [*RISK, UNPARSED], "matrix": conf.tolist()},
             "unparsed_rate": round(float((p < 0).mean()), 4),
             "latency_ms_mean": round(float(g["latency_ms"].mean()), 1),
             "latency_ms_p95": round(float(np.percentile(g["latency_ms"], 95)), 1),
             "cost_krw_per_1000": round(float(g["cost_krw"].mean() * 1000), 2),
             "external_transfer": bool(g["external_transfer"].any()),
             "reused_rate": round(float(g["cached"].mean()), 4),
+            "ci95": {k: ci.get(k) for k in ("accuracy", "macro_f1", "risk_recall", "safe_false_alarm")} if ci else None,
         }
+        if unit == "answer_id":
+            m["answer"] = {"n_answers": n_cl, "risky_answer_recall": _num(point["risky_answer_recall"]),
+                           "safe_answer_false_alarm": _num(point["safe_answer_false_alarm"]),
+                           "ci95": {k: ci.get(k) for k in ("risky_answer_recall", "safe_answer_false_alarm")} if ci else None}
+        if "risk_score" in g.columns and g["risk_score"].notna().all():
+            score = g["risk_score"].to_numpy(dtype=float)
+            auc = risk_auc(y, score)
+            m["risk_auc"] = _num(auc)
+            if len(w) and not np.isnan(auc):
+                m["risk_auc_ci95"] = _ci(np.array([risk_auc(y, score, wb[cl]) for wb in
+                                                   progress(w, desc=f"{model} AUC 구간", unit="번", disable=len(w) < 500)]))
+        out[model] = m
+    return out
+
+
+def compare_to_team(res: pd.DataFrame, n_boot: int = N_BOOT, seed: int = BOOT_SEED, gap_pp: float = GAP_PP) -> dict[str, dict]:
+    """팀 모델과 GPT 판정자의 짝 비교 (같은 문장끼리). 설계서 9.2 '4.':
+    정확도 차이(팀 − GPT, %p)와 95% 신뢰구간(같은 묶음을 다시 뽑는 짝지은 부트스트랩),
+    확장 1단계 = 정확도가 GPT와 비슷하면서(팀이 GPT보다 gap_pp 넘게 낮지 않음) 평균 응답 시간 · 1,000건당 비용에서 앞섬."""
+    if "team" not in set(res["model"]) or "sentence_id" not in res.columns:
+        return {}
+    unit = cluster_unit(res)
+    team = res[res["model"] == "team"].set_index("sentence_id")
+    out = {}
+    for model, g in res[res["model"] != "team"].groupby("model", sort=False):
+        g = g.set_index("sentence_id")
+        ids = team.index.intersection(g.index)
+        if not len(ids):
+            continue
+        t, o = team.loc[ids], g.loc[ids]
+        gold = _codes(t["gold_label"])
+        ok_t, ok_o = gold == _codes(t["pred_label"]), gold == _codes(o["pred_label"])
+        keys = t[unit].astype(str).to_numpy() if unit == "answer_id" else ids.astype(str).to_numpy()
+        cl, uniq = pd.factorize(keys, sort=True)
+        per = np.zeros((len(uniq), 3), dtype=np.int64)
+        np.add.at(per, cl, np.column_stack([np.ones(len(ids), dtype=np.int64), ok_t, ok_o]))
+        diff = lambda s: 100 * (s[..., 1] - s[..., 2]) / s[..., 0]   # noqa: E731 - 팀 − GPT 정확도(%p)
+        w = boot_weights(len(uniq), n_boot, seed)
+        d = float(diff(per.sum(axis=0)))
+        ci = _ci(diff(w @ per)) if len(w) else None
+        lat_t, lat_o = float(t["latency_ms"].mean()), float(o["latency_ms"].mean())
+        cost_t, cost_o = float(t["cost_krw"].mean() * 1000), float(o["cost_krw"].mean() * 1000)
+        similar, faster, cheaper = d >= -gap_pp, lat_t < lat_o, cost_t < cost_o
+        out[model] = {"n": len(ids), "accuracy_team": round(float(ok_t.mean()), 4), "accuracy_other": round(float(ok_o.mean()), 4),
+                      "accuracy_diff_pp": round(d, 2), "accuracy_diff_pp_ci95": None if ci is None else [round(x, 2) for x in ci],
+                      "latency_ms_mean_team": round(lat_t, 1), "latency_ms_mean_other": round(lat_o, 1),
+                      "cost_krw_per_1000_team": round(cost_t, 2), "cost_krw_per_1000_other": round(cost_o, 2),
+                      "gap_pp": gap_pp, "accuracy_similar": similar, "faster": faster, "cheaper": cheaper,
+                      "extension1_met": similar and faster and cheaper}
     return out
 
 
@@ -359,6 +531,12 @@ def load_input(path: Path | None, smoke: bool, allow_aihub_input: bool, limit: i
         raise SystemExit("입력에 같은 sentence_id가 여러 번 있습니다")
     if "from_aihub" in df.columns and df["from_aihub"].fillna(False).astype(bool).any() and not allow_aihub_input:
         raise SystemExit("AI Hub에서 나온 문장이 있습니다. 외부 전송은 AI Hub 문의 답변 후 --allow_aihub_input 으로만 (설계서 3.3 '6.')")
+    if "answer_id" in df.columns:
+        if df["answer_id"].isna().any():
+            raise SystemExit("answer_id가 빈 문장이 있습니다 (신뢰구간을 답변 단위로 뽑으려면 모든 문장에 필요. 없으면 열을 빼세요)")
+        df = df.assign(answer_id=df["answer_id"].astype(str))
+    else:
+        df = df.assign(answer_id=None)   # 신뢰구간은 문장 단위로
     df = df.assign(gold_label=df["gold_label"].map(to_label), question=df["question"].fillna("").astype(str),
                    sentence=df["sentence"].astype(str))
     return df.head(limit).reset_index(drop=True) if limit else df.reset_index(drop=True)
@@ -379,9 +557,19 @@ def load_searcher(data_version: str, smoke: bool):
 
 
 # ---------------------------------------------------------------- 실행
+def _fmt_ci(ci: list[float] | None, unit: str = "") -> str:
+    if not ci:
+        return ""
+    return f" [{ci[0]:+.1f}, {ci[1]:+.1f}]{unit}" if unit else f" [{ci[0]:.3f}, {ci[1]:.3f}]"
+
+
+def _yes(x: bool) -> str:
+    return "예" if x else "아니오"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--input", type=Path, help="M2 시험 문장 parquet (sentence_id, question, sentence, gold_label)")
+    ap.add_argument("--input", type=Path, help="M2 시험 문장 parquet (sentence_id, question, sentence, gold_label [, answer_id])")
     ap.add_argument("--smoke", action="store_true", help="지어낸 문장 5개로 동작 확인 (결과는 *-smoke)")
     ap.add_argument("--dry_run", action="store_true", help="GPT를 부르지 않고 가짜 답으로 흐름만 확인 (결과는 *-dryrun)")
     ap.add_argument("--limit", type=int, help="앞에서 몇 문장만")
@@ -401,6 +589,9 @@ def main() -> None:
     ap.add_argument("--data_version", default=common.DATA_VERSION)
     ap.add_argument("--allow_aihub_evidence", action="store_true", help="AI Hub 근거를 GPT에 보냄 (문의 답변 후)")
     ap.add_argument("--allow_aihub_input", action="store_true", help="AI Hub 문장을 GPT에 보냄 (문의 답변 후)")
+    ap.add_argument("--n_boot", type=int, default=N_BOOT, help="95%% 신뢰구간 부트스트랩 횟수 (0이면 구간 생략)")
+    ap.add_argument("--boot_seed", type=int, default=BOOT_SEED)
+    ap.add_argument("--gap_pp", type=float, default=GAP_PP, help="확장 1단계: GPT와 정확도 차이 허용 폭(%%p)")
     ap.add_argument("--stage", default="탐색", choices=common.STAGES)
     a = ap.parse_args()
     t0 = time.time()
@@ -421,7 +612,7 @@ def main() -> None:
         raise SystemExit("실행할 판정자가 없습니다")
 
     df = load_input(a.input, a.smoke, a.allow_aihub_input, a.limit)
-    log.info("1/3 문장 %d개 %s, 판정자 %s", len(df), df["gold_label"].value_counts().to_dict(), judges)
+    log.info("1/4 문장 %d개 %s, 판정자 %s", len(df), df["gold_label"].value_counts().to_dict(), judges)
 
     rows: list[dict] = []
     info: dict[str, Any] = {}
@@ -432,7 +623,7 @@ def main() -> None:
         judge = GPTJudge(a.gpt_model or "dry-run", prompt, a.price_in or 0.0, a.price_out or 0.0,
                          a.monthly_cap_krw if a.monthly_cap_krw is not None else float("inf"),
                          None if a.no_temperature else a.temperature, a.max_output_tokens, dry_run=a.dry_run)
-        log.info("2/3 GPT 판정 (%s, 지시문 %s…%s)", "가짜 답 · 호출 없음" if a.dry_run else judge.model,
+        log.info("2/4 GPT 판정 (%s, 지시문 %s…%s)", "가짜 답 · 호출 없음" if a.dry_run else judge.model,
                  prompt.sha256[:8], ", 응답 재사용" if not a.dry_run else "")
         if "gpt" in gpt_kinds:
             r, info["gpt"] = run_gpt(df, judge, "gpt")
@@ -452,7 +643,9 @@ def main() -> None:
         info["new_gpt_calls"] = judge.new_calls
 
     res = pd.DataFrame(rows, columns=RESULT_COLUMNS + EXTRA_COLUMNS)
-    metrics = summarize(res)
+    log.info("3/4 수치 · 95%% 신뢰구간 (%s 단위 부트스트랩 %d번)", "답변" if cluster_unit(res) == "answer_id" else "문장", a.n_boot)
+    metrics = summarize(res, a.n_boot, a.boot_seed)
+    comparison = compare_to_team(res, a.n_boot, a.boot_seed, a.gap_pp)
     suffix = ("-smoke" if a.smoke else "") + ("-dryrun" if a.dry_run else "")
     out_dir = COMPARE_DIR / f"{time.strftime('%Y-%m-%d')}{suffix}"
     write_parquet(res, out_dir / "results.parquet")
@@ -465,21 +658,34 @@ def main() -> None:
             "monthly_cap_krw": a.monthly_cap_krw, "server_krw_per_hour": a.server_krw_per_hour,
             "input": str(a.input) if a.input else "smoke", "n_sentences": len(df),
             "gold_counts": df["gold_label"].value_counts().to_dict(), "judges": judges, "runs": info,
-            "data_version": a.data_version, "git_commit": common.git_commit()}
+            "bootstrap": {"n_boot": a.n_boot, "seed": a.boot_seed, "level": CI_LEVEL, "unit": cluster_unit(res)},
+            "gap_pp": a.gap_pp, "data_version": a.data_version, "git_commit": common.git_commit()}
     write_json(out_dir / "meta.json", meta)
     stats = {**{k: meta[k] for k in ("run_at", "team_model", "gpt_model", "dry_run", "prompt_sha256", "temperature", "k",
-                                     "evidence_mix", "n_sentences", "gold_counts", "judges", "git_commit")},
+                                     "evidence_mix", "n_sentences", "gold_counts", "judges", "bootstrap", "gap_pp",
+                                     "git_commit")},
              "runs": {k: ({kk: vv for kk, vv in v.items() if kk != "index_dir"} if isinstance(v, dict) else v)
                       for k, v in info.items()},
-             "metrics": metrics, "results_dir": str(out_dir), "seconds": round(time.time() - t0, 1)}
+             "metrics": metrics, "comparison": comparison, "results_dir": str(out_dir), "seconds": round(time.time() - t0, 1)}
     s_path = write_json(common.STATS_DIR / ("stats_m2_compare_smoke.json" if suffix else "stats_m2_compare.json"), stats)
 
-    log.info("3/3 결과 (%s)", out_dir)
+    log.info("4/4 결과 (%s)", out_dir)
     for model, m in metrics.items():
-        log.info("  %-8s 정확도 %.3f  Macro-F1 %.3f  위험 재현율 %s  판정 불가 %.1f%%  평균 %.0fms  1,000건당 %.0f원  외부 전송 %s",
-                 model, m["accuracy"], m["macro_f1"], "-" if m["risk_recall"] is None else f"{m['risk_recall']:.3f}",
+        ci = m["ci95"] or {}
+        log.info("  %-8s 정확도 %.3f%s  Macro-F1 %.3f%s  위험 재현율 %s  판정 불가 %.1f%%  평균 %.0fms  1,000건당 %.0f원  외부 전송 %s",
+                 model, m["accuracy"], _fmt_ci(ci.get("accuracy")), m["macro_f1"], _fmt_ci(ci.get("macro_f1")),
+                 "-" if m["risk_recall"] is None else f"{m['risk_recall']:.3f}{_fmt_ci(ci.get('risk_recall'))}",
                  100 * m["unparsed_rate"], m["latency_ms_mean"], m["cost_krw_per_1000"],
                  "예" if m["external_transfer"] else "아니오")
+        safety = {n: m["per_type"][n] for n in ("응급 축소", "진료 회피") if m["per_type"][n]["n"]}
+        if safety:
+            log.info("           안전 핵심 재현율 %s  안전 문장 오경보 %s", "  ".join(
+                f"{n} {v['recall']:.3f}{_fmt_ci(v['recall_ci95'])}" for n, v in safety.items()),
+                "-" if m["safe_false_alarm"] is None else f"{m['safe_false_alarm']:.3f}{_fmt_ci(ci.get('safe_false_alarm'))}")
+    for model, c in comparison.items():
+        log.info("  team − %-7s 정확도 차이 %+.1f%%p%s → 비슷함(%.0f%%p 이내) %s · 빠름 %s · 쌈 %s ⇒ 확장 1단계 %s",
+                 model, c["accuracy_diff_pp"], _fmt_ci(c["accuracy_diff_pp_ci95"], "%p"), c["gap_pp"],
+                 _yes(c["accuracy_similar"]), _yes(c["faster"]), _yes(c["cheaper"]), "달성" if c["extension1_met"] else "미달")
     if not suffix:
         with mlflow_run("compare", run_name("compare"), {**{k: v for k, v in vars(a).items()}, "judges": judges,
                                                         "prompt_sha256": prompt.sha256}, stage=a.stage) as run:
@@ -488,6 +694,7 @@ def main() -> None:
 
                 mlflow.log_metrics({f"{model}_{k}": float(v) for model, m in metrics.items() for k, v in m.items()
                                     if isinstance(v, (int, float)) and not isinstance(v, bool)})
+                mlflow.log_metrics({f"diff_{model}_accuracy_pp": c["accuracy_diff_pp"] for model, c in comparison.items()})
                 mlflow.log_artifact(str(s_path))
     log.info("숫자 → %s (%.0f초)", s_path, time.time() - t0)
 
