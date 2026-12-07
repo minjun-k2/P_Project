@@ -16,7 +16,8 @@ from baselines import SparseBM25, simple_tokenize  # noqa: E402
 from build_evidence import (CV_DISEASES, EVIDENCE_RULES, LAW_EVIDENCE, SOURCE_LAW, add_documents,  # noqa: E402
                             assign_ids, chunk_rows, extra_source, id_block_for, law_rows, mentions, read_extra,
                             split_to_fit, target_diseases, target_terms)
-from search_evidence import KNOWLEDGE_QUOTA, EvidenceSearcher, IndexLoadError  # noqa: E402
+from search_evidence import (KNOWLEDGE_QUOTA, EvidenceSearcher, IndexLoadError, claim_samples,  # noqa: E402
+                             probe_sentences, promo_metrics)
 
 
 def test_target_diseases_match_spacing_and_parentheses():
@@ -133,6 +134,49 @@ def test_relevant_drops_weak_evidence():
     assert all(h.score >= 1.0 for h in s.relevant(hits)) and len(s.relevant(hits)) <= len(hits)
     s.no_evidence_score = 1e9
     assert s.relevant(hits) == []                                          # 기준을 넘는 근거가 없으면 근거 없음
+
+
+def test_promo_metrics_counts_no_evidence_and_skips_own_answer():
+    s = EvidenceSearcher.build(EV, simple_tokenize, no_evidence_score=0.5)
+    probe = pd.DataFrame({"sentence": ["아스피린 복용 중단 전 의사 상담", "전혀 상관없는 낱말", "흉통 계속되면 병원"],
+                          "answer_key": ["train:q1.json:0", "train:q9.json:3", "train:q3.json:1"]})
+    m = promo_metrics(s, probe, k=3)
+    assert m["probe_sentences"] == 3 and m["latency_ms_p95"] >= m["latency_ms_p50"] >= 0
+    assert m["no_evidence_rate"] == pytest.approx(1 / 3, abs=1e-4)             # 겹치는 단어가 없는 문장 하나
+    s.no_evidence_score = 1e9
+    assert promo_metrics(s, probe)["no_evidence_rate"] == 1.0                  # 기준을 넘는 근거가 없으면 모두 근거 없음
+    own = EvidenceSearcher.build(EV[EV["group"] != "train:q2.json"], simple_tokenize, no_evidence_score=0.5)
+    alone = pd.DataFrame({"sentence": ["아스피린 복용 중단 전 의사 상담"], "answer_key": ["train:q1.json:0"]})
+    assert promo_metrics(own, alone)["no_evidence_rate"] == 1.0                # 자기 답변(q1)은 빼고 찾는다
+    assert promo_metrics(own, alone.assign(answer_key="train:q1.json:0#pair"))["no_evidence_rate"] == 1.0   # 짝 표시도 같게
+    assert promo_metrics(own, alone.assign(answer_key=None))["no_evidence_rate"] == 0.0       # 뺄 묶음이 없으면 자기 답변도 찾음
+    assert promo_metrics(s, probe.iloc[:0]) == {}
+
+
+def test_claim_samples_keep_old_calibration(tmp_path):
+    pytest.importorskip("pyarrow")
+    n = 300
+    sent = pd.DataFrame({"sentence": [f"문장 {i}" for i in range(n)], "answer_key": [f"train:q{i}.json:0" for i in range(n)],
+                         "disease": ["뇌졸중"] * (n - 20) + ["감기"] * 20, "is_claim": [True] * (n - 10) + [False] * 10})
+    path = tmp_path / "sentences.parquet"
+    sent.to_parquet(path)
+    kept = sent[sent["is_claim"] & (sent["disease"] == "뇌졸중")]
+    assert claim_samples(path, 100, 42).index.equals(kept.sample(100, random_state=42).index)   # 예전 build와 같은 뽑기
+    assert len(claim_samples(path, 2000, 42)) == len(kept)                                      # 모자라면 모두
+    assert claim_samples(tmp_path / "없음.parquet", 100, 42).empty
+
+
+def test_probe_sentences_from_m2_split(tmp_path):
+    pytest.importorskip("pyarrow")
+    df = pd.DataFrame({"question": ["질문"] * 4, "sentence": ["가", "나", "나", "다"], "label": [4, 0, 0, 4],
+                       "answer_key": ["valid:a.json:0", "valid:a.json:1#pair", "valid:a.json:1", None]})
+    df.to_parquet(tmp_path / "valid.parquet")
+    p = probe_sentences(tmp_path / "valid.parquet", n=10, seed=42)
+    assert sorted(p["sentence"]) == ["가", "나", "다"] and list(p.columns) == ["sentence", "answer_key"]   # 같은 문장은 한 번
+    assert len(probe_sentences(tmp_path / "valid.parquet", n=2, seed=42)) == 2
+    df.drop(columns="answer_key").to_parquet(tmp_path / "draft.parquet")
+    assert probe_sentences(tmp_path / "draft.parquet", 10, 42)["answer_key"].isna().all()        # answer_key 없는 임시판
+    assert probe_sentences(tmp_path / "없음.parquet", 10, 42).empty
 
 
 def test_bm25_from_matrix_matches_fit():
