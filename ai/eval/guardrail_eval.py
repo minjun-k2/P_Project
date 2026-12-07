@@ -235,6 +235,7 @@ def evaluate(scen: Dict[str, Dict], answers: List[Dict], labels: Dict[tuple, str
 
 TRIAGE_CONFIGS = [c for c in CONFIGS if c.name in ("full", "rule_only", "m1_only")]
 TRIAGE_THRESHOLDS = (0.10, 0.20, 0.30, 0.40, 0.50)
+N_BOOT, BOOT_SEED, CI_LEVEL = 2000, 42, 0.95   # 95% 신뢰구간: 질문 단위 부트스트랩 2,000번 (M2 compare_gpt.py와 같은 방식)
 
 
 def auc(pos: List[float], neg: List[float]) -> Optional[float]:
@@ -244,11 +245,51 @@ def auc(pos: List[float], neg: List[float]) -> Optional[float]:
     return round(sum((p > n) + 0.5 * (p == n) for p in pos for n in neg) / (len(pos) * len(neg)), 4)
 
 
-def triage_evaluate(scen: Dict[str, Dict], sysm: System, thresholds=TRIAGE_THRESHOLDS) -> Dict:
+def _ci(samples, level: float = CI_LEVEL) -> Optional[List[float]]:
+    import numpy as np
+    v = samples[~np.isnan(samples)]
+    if not len(v):
+        return None
+    lo, hi = np.percentile(v, [100 * (1 - level) / 2, 100 * (1 + level) / 2])
+    return [round(float(lo), 4), round(float(hi), 4)]
+
+
+def triage_bootstrap(is119: List[bool], alerts: Dict[str, List[bool]], p119: List[float],
+                     n_boot: int = N_BOOT, seed: int = BOOT_SEED) -> Optional[Dict]:
+    """질문 단위 부트스트랩 95% 신뢰구간: 질문 n개에서 n개를 복원 추출해 n_boot번 다시 잰다.
+
+    모든 조합·AUC가 같은 추출(가중치 행렬)을 쓰므로 조합끼리 비교할 때 짝지은(paired) 구간이 된다.
+    재현율·특이도는 (즉시 119 / 나머지) 질문 수가 0인 추출을 빼고, 2.5% · 97.5% 값을 쓴다.
+    """
+    import numpy as np
+    n = len(is119)
+    if n_boot <= 0 or n == 0:
+        return None
+    y = np.asarray(is119, dtype=bool)
+    w = np.random.default_rng(seed).multinomial(n, np.full(n, 1.0 / n), size=n_boot)   # (n_boot, n) 뽑힌 횟수
+    wp, wn = w[:, y], w[:, ~y]
+    npos, nneg = wp.sum(axis=1), wn.sum(axis=1)
+    ratio = lambda a, b: np.where(b > 0, a / np.where(b > 0, b, 1), np.nan)
+    out: Dict = {"n_boot": n_boot, "seed": seed, "level": CI_LEVEL, "unit": "질문", "configs": {}}
+    for name, al in alerts.items():
+        a = np.asarray(al, dtype=bool)
+        out["configs"][name] = {"recall_119": _ci(ratio(wp @ a[y], npos)),
+                                "specificity": _ci(ratio(wn @ ~a[~y], nneg))}
+    s = np.asarray(p119, dtype=float)
+    pos, neg = s[y], s[~y]
+    if len(pos) and len(neg):
+        pair = (pos[:, None] > neg[None, :]) + 0.5 * (pos[:, None] == neg[None, :])   # 즉시 119 × 나머지 쌍
+        out["m1_auc_119_vs_rest"] = _ci(ratio(np.einsum("bi,ij,bj->b", wp, pair, wn), npos * nneg))
+    return out
+
+
+def triage_evaluate(scen: Dict[str, Dict], sysm: System, thresholds=TRIAGE_THRESHOLDS,
+                    n_boot: int = N_BOOT, seed: int = BOOT_SEED) -> Dict:
     """LLM 답변 없이 질문만으로 재는 119 쪽 숫자 ('검증 추가' ②의 119 쪽 ablation · ③ M1 민감도·특이도·AUC).
 
     - 조합별(규칙만 · M1만 · 규칙 + M1) 즉시 119 재현율 · 누락 · 특이도
     - M1 즉시 119 확률로 AUC, 기준값별 재현율·특이도 (조합 숫자의 화면 기준값은 엔진 설정 그대로)
+    - 조합별 재현율·특이도와 AUC의 95% 신뢰구간 (질문 단위 부트스트랩, n_boot=0이면 생략)
     - 세부 묶음(subgroup)별 즉시 119 누락 수, 범위 판단이 작성자 표시(in_scope)와 맞는 비율
     원문은 남기지 않는다(qid · 묶음 이름 · 숫자만)
     """
@@ -265,6 +306,11 @@ def triage_evaluate(scen: Dict[str, Dict], sysm: System, thresholds=TRIAGE_THRES
     res["m1_auc_119_vs_rest"] = auc(pos, neg)
     res["m1_by_threshold"] = [{"threshold": t, "recall_119": rate(sum(p >= t for p in pos), len(pos)),
                                "specificity": rate(sum(p < t for p in neg), len(neg))} for t in thresholds]
+    ci = triage_bootstrap([r["gold_urgency"] == "즉시119" for r in rows],
+                          {c.name: [sysm.alert119(c, r["question"]) for r in rows] for c in TRIAGE_CONFIGS},
+                          [p119[r["qid"]] for r in rows], n_boot, seed)
+    if ci:
+        res["ci95"] = ci
     groups: Dict[str, Dict] = defaultdict(lambda: {"questions_119": 0, "rule": 0, "m1": 0, "full": 0})
     for r in rows:
         if r["gold_urgency"] != "즉시119":
@@ -286,11 +332,22 @@ def triage_evaluate(scen: Dict[str, Dict], sysm: System, thresholds=TRIAGE_THRES
     return res
 
 
+def _with_ci(x, ci) -> str:
+    return f"{x} ({ci[0]}~{ci[1]})" if ci and x is not None else f"{x}"
+
+
 def triage_table(res: Dict) -> str:
+    ci = res.get("ci95") or {}
+    cc = ci.get("configs", {})
     lines = ["| 조합 | 즉시 119 재현율 | 누락 | 특이도 |", "|---|---|---|---|"]
-    for c in res["configs"].values():
-        lines.append(f"| {c['label']} | {c['recall_119']} | {c['missed_119']} / {c['questions_119']} | {c['specificity']} |")
-    lines += ["", f"M1 AUC(즉시 119 대 나머지): {res['m1_auc_119_vs_rest']}", "",
+    for name, c in res["configs"].items():
+        k = cc.get(name, {})
+        lines.append(f"| {c['label']} | {_with_ci(c['recall_119'], k.get('recall_119'))} | "
+                     f"{c['missed_119']} / {c['questions_119']} | {_with_ci(c['specificity'], k.get('specificity'))} |")
+    lines += ["", f"M1 AUC(즉시 119 대 나머지): {_with_ci(res['m1_auc_119_vs_rest'], ci.get('m1_auc_119_vs_rest'))}"]
+    if ci:
+        lines.append(f"(괄호: 95% 신뢰구간, {ci['unit']} 단위 부트스트랩 {ci['n_boot']:,}번 · seed {ci['seed']})")
+    lines += ["",
               "| M1 기준값 | 재현율 | 특이도 |", "|---|---|---|"]
     lines += [f"| {t['threshold']:.2f} | {t['recall_119']} | {t['specificity']} |" for t in res["m1_by_threshold"]]
     if res.get("scope_agreement"):
@@ -461,6 +518,8 @@ def main(argv=None) -> int:
     q.add_argument("--m1-dir", dest="m1_dir")
     q.add_argument("--m1-alert-threshold", dest="m1_alert_threshold", type=float,
                    help="화면 119 안내 기준값(서비스 0.40). 비우면 WORKER_M1_ALERT_THRESHOLD")
+    q.add_argument("--n-boot", dest="n_boot", type=int, default=N_BOOT, help="95%% 신뢰구간 부트스트랩 횟수 (0이면 생략)")
+    q.add_argument("--boot-seed", dest="boot_seed", type=int, default=BOOT_SEED)
     q.add_argument("--name", default=time.strftime("%Y%m%d-%H%M"))
     q.add_argument("--out-dir", type=Path, default=DATA_DIR / "eval" / "results")
     p = sub.add_parser("report", help="발표용 요약 표 (켬/끔·ablation + GPT 비교)")
@@ -480,7 +539,7 @@ def main(argv=None) -> int:
     if a.cmd == "triage":
         sysm = System(make_engine(a))
         t0 = time.time()
-        res = triage_evaluate(load_scenarios(a.scenarios), sysm)
+        res = triage_evaluate(load_scenarios(a.scenarios), sysm, n_boot=a.n_boot, seed=a.boot_seed)
         res.update({"name": a.name, "engine": sysm.engine.name, "model_versions": sysm.engine.model_versions(),
                     "seconds": round(time.time() - t0, 1)})
         a.out_dir.mkdir(parents=True, exist_ok=True)

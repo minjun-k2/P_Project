@@ -61,6 +61,9 @@ python ai/eval/guardrail_eval.py triage --scenarios data/eval/scenario_questions
 - 조합(규칙만 · M1만 · 규칙 + M1)별 즉시 119 재현율 · 누락(qid) · 특이도
 - M1 AUC(즉시 119 대 나머지)와 기준값 0.10~0.50별 재현율·특이도
 - 세부 묶음(subgroup)별 즉시 119 누락 수, 범위 판단이 작성자 표시(in_scope)와 맞는 비율
+- 95% 신뢰구간(`ci95`): 조합별 즉시 119 재현율 · 특이도와 M1 AUC. **질문 단위** 부트스트랩 2,000번(`--n-boot`, 0이면 생략), seed 42(`--boot-seed`), 2.5% · 97.5% 값.
+  M2 최종 평가(`ai/training/m2/compare_gpt.py`, 답변 단위)와 같은 방식이다. 세 조합이 같은 추출을 써서 조합끼리 비교할 때 짝지은 구간이 된다.
+  기준값별 표는 점추정만 낸다(화면 기준값을 고르는 참고용)
 - 결과: `data/eval/results/<name>_119.json` (qid·묶음 이름·숫자만, 원문 없음)
 - 시험지라 이 숫자를 보고 규칙·기준값을 맞추지 않는다(맞추면 보고서에 적기)
 

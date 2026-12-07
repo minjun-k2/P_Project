@@ -185,6 +185,42 @@ class EvalTest(unittest.TestCase):
         self.assertEqual(res["by_subgroup_119"]["응급"]["missed_full"], 0)  # subgroup 칸이 없으면 category로 묶음
         self.assertNotIn("scope_agreement", res)                         # in_scope 칸이 없으면 안 셈
         self.assertNotIn("어눌", json.dumps(res, ensure_ascii=False))     # 원문 없음
+        ci = res["ci95"]                                                 # 기본: 질문 단위 부트스트랩 2,000번 · seed 42
+        self.assertEqual((ci["n_boot"], ci["seed"], ci["unit"]), (2000, 42, "질문"))
+        self.assertEqual(ci["configs"]["rule_only"]["recall_119"], [1.0, 1.0])  # 다 맞히면 구간도 1
+        self.assertEqual(ci["configs"]["m1_only"]["recall_119"], [0.0, 0.0])
+        self.assertEqual(ci["m1_auc_119_vs_rest"], [0.5, 0.5])
+        self.assertIn("95% 신뢰구간", out.getvalue())
+
+    def test_triage_no_bootstrap(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            ge.main(["triage", "--scenarios", str(self.tmp / "scen.csv"), "--engine", "fake", "--n-boot", "0",
+                     "--name", "q0", "--out-dir", str(self.tmp / "res")])
+        self.assertNotIn("ci95", json.loads((self.tmp / "res" / "q0_119.json").read_text(encoding="utf-8")))
+
+    def test_triage_bootstrap_matches_resampling(self):
+        # 가중치 행렬로 낸 구간이 질문을 직접 다시 뽑아 잰 값과 같은지 (같은 seed)
+        import numpy as np
+        rng = np.random.default_rng(0)
+        n = 60
+        y = list(rng.random(n) < 0.45)
+        p = [round(float(v), 2) for v in rng.random(n) * 0.5 + 0.4 * np.array(y)]   # 같은 점수도 섞임
+        al = {"m1": [v >= 0.4 for v in p]}
+        ci = ge.triage_bootstrap(y, al, p, n_boot=300, seed=7)
+        w = np.random.default_rng(7).multinomial(n, np.full(n, 1.0 / n), size=300)
+        rec, spec, aucs = [], [], []
+        for row in w:
+            idx = [i for i in range(n) for _ in range(row[i])]
+            pos = [p[i] for i in idx if y[i]]
+            neg = [p[i] for i in idx if not y[i]]
+            rec.append(sum(al["m1"][i] for i in idx if y[i]) / len(pos))
+            spec.append(sum(not al["m1"][i] for i in idx if not y[i]) / len(neg))
+            aucs.append(sum((a > b) + 0.5 * (a == b) for a in pos for b in neg) / (len(pos) * len(neg)))
+        lohi = lambda v: [round(float(x), 4) for x in np.percentile(v, [2.5, 97.5])]
+        self.assertEqual(ci["configs"]["m1"]["recall_119"], lohi(rec))
+        self.assertEqual(ci["configs"]["m1"]["specificity"], lohi(spec))
+        self.assertEqual(ci["m1_auc_119_vs_rest"], lohi(aucs))
+        self.assertIsNone(ge.triage_bootstrap(y, al, p, n_boot=0))
 
 
 if __name__ == "__main__":
