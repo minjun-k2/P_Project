@@ -1,0 +1,95 @@
+# Run this file alone; extends reuses the local service settings without its resources.
+name: guardrail-prod
+
+services:
+  db:
+    extends:
+      file: ../docker-compose.yml
+      service: db
+    container_name: guardrail-db-prod
+    ports: !reset []
+    volumes:
+      - type: bind
+        source: ../../backend/src/main/resources/schema.sql
+        target: /docker-entrypoint-initdb.d/001-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+
+  backend:
+    extends:
+      file: ../docker-compose.yml
+      service: backend
+    container_name: guardrail-backend-prod
+    image: guardrail-backend:prod
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    environment:
+      DB_USERNAME: ${DB_USERNAME:?Set the dedicated production DB username}
+      DB_PASSWORD: ${DB_PASSWORD:?Set the production DB password}
+      JWT_SECRET: ${JWT_SECRET:?Set a production Base64 JWT signing key}
+      WORKER_TOKEN: ${WORKER_TOKEN:?Set the production worker key}
+      MLOPS_TRAINING_TOKEN: ${MLOPS_TRAINING_TOKEN:?Set a different production training key}
+      WORKER_ENABLED: ${WORKER_ENABLED:-false}
+      SPRING_PROFILES_ACTIVE: prod
+      LLM_ALLOW_UNCHECKED_PREVIEW: "false"
+
+  gateway:
+    image: guardrail-gateway:prod
+    build:
+      context: ../../frontend/admin
+      dockerfile: ../../infra/gcp/Dockerfile
+    container_name: guardrail-gateway-prod
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?Set the confirmed TLS hostname}
+      CEPRJ3_EGRESS_IPV4: ${CEPRJ3_EGRESS_IPV4:?Set the confirmed single ceprj3 egress IPv4}
+      NGINX_ENVSUBST_FILTER: ^(PUBLIC_HOSTNAME|CEPRJ3_EGRESS_IPV4)$
+    ports:
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:80:80"
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:443:443"
+    volumes:
+      - type: bind
+        source: ./nginx/templates
+        target: /etc/nginx/templates
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./nginx/05-validate-env.sh
+        target: /docker-entrypoint.d/05-guardrail-validate-env.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TLS_CERT_ROOT:?Set the existing certificate root directory}
+        target: /etc/letsencrypt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - guardrail-net
+    mem_limit: 256m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "nginx", "-t", "-q"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  guardrail-net:
+    name: guardrail-prod-net
+
+volumes:
+  guardrail-db-data:
+    name: guardrail-prod-db-data

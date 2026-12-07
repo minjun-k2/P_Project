@@ -88,4 +88,5 @@ HeidiSQL에서 MariaDB/MySQL TCP/IP 연결을 선택하고, 호스트 `127.0.0.1
 현재 VM의 빌드 도구 조건과 자원 제한을 반영한 빌드·실행·검증 명령은
 [backend/README.md](../backend/README.md)를 따릅니다.
 
-Nginx는 추후 같은 파일의 `services`에 추가하고 `guardrail-net`에 연결합니다.
+이 파일은 로컬 개발용입니다. GCP 운영 구성과 Nginx·HTTPS·관리자 웹 배포 순서는
+[gcp/README.md](gcp/README.md)를 따릅니다. 운영 구성은 별도 네트워크·볼륨을 사용합니다.
