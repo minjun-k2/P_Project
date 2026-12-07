@@ -1,0 +1,3 @@
+# No real_ip_header: access uses the TCP peer, never a client-supplied forwarded header.
+allow ${CEPRJ3_EGRESS_IPV4};
+deny all;
