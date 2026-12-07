@@ -12,12 +12,15 @@
   - 색인 폴더 하나에 검색에 필요한 것을 모두 둔다(근거 원문 포함). meta.json의 파일 해시 · Kiwi 버전을 불러올 때
     확인하고, 다르면 멈춘다 (워커 모델 폴더와 같은 규칙: 702 파일 없음 · 703 해시 다름 · 704 버전 다름 · 읽기 실패)
   - 워커 · M2 학습 데이터(m2_evidence.py) · GPT 비교(compare_gpt.py)가 모두 이 클래스 하나(EvidenceSearcher)를 쓴다
+  - 승격 지표: build는 M2 검증 묶음 답변 문장 500개(--probe · --n_probe)로 근거 없음 비율 · 문장 1개 검색 시간 p95를
+    재서 meta.json(no_evidence_rate · latency_ms_p95)에 넣는다. 관리자 웹 IDX 승격 규칙이 이 값으로 운영 색인과 비교한다
 
 실행 (저장소 루트에서)
   python ai/training/m2/search_evidence.py build             # 색인 만들기 + 원문 문장으로 확인 (숫자만 저장)
   python ai/training/m2/search_evidence.py build --smoke     # 동작 확인 (근거 v1.0-smoke)
   python ai/training/m2/search_evidence.py build --data_version v1.1 --check_version v1.0
       # 재색인(build_evidence.py --base): 확인 문장은 원문 문장이 있는 버전으로. 데이터셋 통계 파일은 바꾸지 않는다
+  python ai/training/m2/search_evidence.py measure           # 이미 만든 색인의 승격 지표만 (meta.json은 그대로)
   python ai/training/m2/search_evidence.py query "아스피린을 먹는데 이 뽑기 전에 끊어도 되나요?"   # 화면으로 확인
   python ai/training/m2/search_evidence.py query --plain "..."   # 출처 섞기 없이 전체 순위로
 입력: data/m2/evidence/{버전}/evidence.parquet (build_evidence.py),
@@ -58,6 +61,8 @@ KNOWLEDGE_QUOTA = {SOURCE_KNOWLEDGE: 1}   # 기본 출처 섞기: 근거 3개 �
 MIN_RATIO = 0.5                           # 자리를 줄 최소 점수 = 1등 점수 × 0.5 (v1.0: 84%의 문장이 넘음)
 NO_EVIDENCE_PCT = 5                       # 근거 없음 기준 = 심뇌혈관 주장 문장 1등 점수의 하위 5%
 FALLBACK_NO_EVIDENCE_SCORE = 16.0         # 확인 문장이 없을 때 (v1.0 하위 5% = 16.07)
+N_PROBE = 500                             # 승격 지표(근거 없음 비율 · 검색 시간)를 잴 문장 수
+PROBE_FILE = common.DATA_DIR / "processed" / "m2" / "valid.parquet"   # 승격 지표 문장: M2 검증 묶음(실제로 근거를 붙이는 답변 문장)
 EVIDENCE_COLUMNS = ["evidence_id", "doc_id", "source_type", "source", "text", "disease", "group"]
 INDEX_FILES = ("tf.npz", "vocab.json", "id_map.json", "evidence.parquet")
 Tokenize = Callable[[Sequence[str]], list[list[str]]]
@@ -284,6 +289,84 @@ def check_on_claims(searcher: EvidenceSearcher, claims: pd.DataFrame, k: int,
             "single_ms": {"p50": round(float(np.median(single)), 2), "p95": round(float(np.percentile(single, 95)), 2)}}
 
 
+def claim_samples(s_path: Path, n_check: int, seed: int) -> pd.DataFrame:
+    """근거 없음 기준을 정할 원문 심뇌혈관 주장 문장 (n_check개까지). v1.0 1,513개 → 모두 쓴다."""
+    if not s_path.exists():
+        return pd.DataFrame()
+    s = pd.read_parquet(s_path, columns=["sentence", "answer_key", "disease", "is_claim"])
+    s = s[s["is_claim"] & s["disease"].isin(target_diseases(s["disease"].dropna().unique()))]
+    return s.sample(min(n_check, len(s)), random_state=seed) if len(s) else s
+
+
+def probe_sentences(path: Path, n: int, seed: int) -> pd.DataFrame:
+    """승격 지표를 잴 문장: M2 검증 묶음(build_m2_data.py)의 답변 문장 n개 (sentence, answer_key).
+    근거 없음 기준을 정한 원문 주장 문장(v1.0 1,513개 전부)으로 재면 비율이 기준의 정의대로 늘 5%가 되어 비교가 되지 않으므로,
+    기준과 상관없이 M2가 실제로 근거를 붙이는 문장으로 잰다. 파일이 없으면 빈 표."""
+    path = Path(path)
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_parquet(path)
+    if "sentence" not in df.columns:
+        raise ValueError(f"{path}에 sentence 열이 없습니다")
+    df = df.assign(answer_key=df["answer_key"] if "answer_key" in df.columns else None)[["sentence", "answer_key"]]
+    df = df.drop_duplicates("sentence")
+    return df.sample(min(n, len(df)), random_state=seed) if len(df) else df
+
+
+def _rel(path: Path) -> str:
+    """기록용 경로: 저장소 안이면 저장소 기준 상대 경로 (PC마다 다른 앞부분을 남기지 않음)"""
+    p = Path(path).resolve()
+    return p.relative_to(common.REPO.resolve()).as_posix() if p.is_relative_to(common.REPO.resolve()) else p.as_posix()
+
+
+def _question_group(answer_key: object) -> str | None:
+    """answer_key 'split:file:순번' → 검색에서 뺄 묶음 'split:file' (m2_evidence.question_group과 같음)"""
+    if not isinstance(answer_key, str) or answer_key.count(":") < 2:
+        return None
+    return answer_key.rsplit(":", 1)[0]
+
+
+def promo_metrics(searcher: EvidenceSearcher, probe: pd.DataFrame, k: int = common.TOP_K) -> dict:
+    """관리자 웹 승격 규칙(IDX: 근거 없음 비율 ≤ 운영 + 2%p · 검색 시간 ≤ 운영 × 1.2, ai/mlops/metrics_map.idx)에 쓰는 숫자.
+    워커처럼 한 문장씩, 색인의 기본 출처 섞기로 찾는다. 문장의 원래 답변과 같은 질문 파일은 뺀다(m2_evidence와 같게, 자기
+    답변을 찾지 않게). no_evidence_rate = 근거 없음 기준 이상인 근거가 하나도 없는 문장 비율(0~1), latency_ms_p95 = 문장 1개 검색 시간."""
+    if not len(probe):
+        return {}
+    groups = [_question_group(x) for x in probe["answer_key"]]
+    sentences = probe["sentence"].astype(str).tolist()
+    searcher.search(sentences[:1], k=k, exclude=groups[:1])   # 첫 호출(형태소 분석기 준비)은 시간에서 뺀다
+    ms, empty = [], 0
+    for sent, group in progress(list(zip(sentences, groups)), desc="승격 지표", unit="문장"):
+        t = time.perf_counter()
+        hits = searcher.search([sent], k=k, exclude=[group])[0]
+        ms.append((time.perf_counter() - t) * 1000)
+        empty += not searcher.relevant(hits)
+    return {"probe_sentences": len(sentences), "no_evidence_rate": round(empty / len(sentences), 4),
+            "latency_ms_p50": round(float(np.median(ms)), 2), "latency_ms_p95": round(float(np.percentile(ms, 95)), 2)}
+
+
+def measure(index_dir: Path, a: argparse.Namespace) -> dict:
+    """이미 만든 색인(예: 등록된 v1.0)의 승격 지표를 잰다. 워커는 폴더 해시를 meta.json으로 확인하므로 meta.json은 바꾸지 않고,
+    숫자만 data/stats에 남기고 등록 명령에 넣을 --metric 값을 보여 준다. 두 색인을 비교할 때는 같은 --probe로 잰다."""
+    t0 = time.time()
+    probe = probe_sentences(a.probe, a.n_probe, a.seed)
+    if not len(probe):
+        raise SystemExit(f"승격 지표 문장({a.probe})이 없습니다. build_m2_data.py 결과가 있는지, 아니면 --probe를 확인하세요")
+    log.info("1/2 색인 불러오기 (%s)", index_dir.name)
+    searcher = EvidenceSearcher.load(index_dir)
+    log.info("2/2 %s 문장 %d개로 한 문장씩 검색", Path(a.probe).name, len(probe))
+    promo = promo_metrics(searcher, probe, a.k)
+    version = str(searcher.meta.get("index_version", index_dir.name))
+    out = {"index_version": version, "no_evidence_score": searcher.no_evidence_score, **promo,
+           "probe": {"file": _rel(a.probe), "sha256": sha256_file(Path(a.probe)), "seed": a.seed, "k": a.k},
+           "measured_at": time.strftime("%Y-%m-%d %H:%M:%S"), "git_commit": common.git_commit()}
+    path = write_json(common.STATS_DIR / f"stats_m2_evidence_promo_{version.removeprefix(INDEX_PREFIX)}.json", out)
+    log.info("근거 없음 비율 %.4f · 검색 p95 %.2fms → %s (%.0f초)", promo["no_evidence_rate"], promo["latency_ms_p95"],
+             path, time.time() - t0)
+    print(f"\n등록할 때: --metric no_evidence_rate={promo['no_evidence_rate']} --metric latency_ms={promo['latency_ms_p95']}")
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -292,10 +375,19 @@ def main() -> None:
     b.add_argument("--k", type=int, default=common.TOP_K, help="변경 안내: 근거 1~3개")
     b.add_argument("--check_version", help="확인 · 근거 없음 기준에 쓸 원문 문장 버전 (기본: --data_version)")
     b.add_argument("--n_check", type=int, default=2000, help="확인에 쓸 심뇌혈관 주장 문장 수")
+    b.add_argument("--probe", type=Path, default=PROBE_FILE, help="승격 지표를 잴 문장 (기본: M2 검증 묶음)")
+    b.add_argument("--n_probe", type=int, default=N_PROBE, help="승격 지표(근거 없음 비율 · 검색 시간)를 잴 문장 수")
     b.add_argument("--min_ratio", type=float, default=MIN_RATIO, help="의학지식 자리를 줄 최소 점수 (1등 점수 대비)")
     b.add_argument("--workers", type=int, default=0)
     b.add_argument("--smoke", action="store_true", help="동작 확인: 근거 v1.0-smoke로 (결과도 *-smoke)")
     b.add_argument("--seed", type=int, default=42)
+    m = sub.add_parser("measure", help="이미 만든 색인의 승격 지표만 잼 (meta.json은 바꾸지 않음: 등록된 해시가 깨지지 않게)")
+    m.add_argument("--data_version", default=common.DATA_VERSION)
+    m.add_argument("--k", type=int, default=common.TOP_K)
+    m.add_argument("--probe", type=Path, default=PROBE_FILE, help="승격 지표를 잴 문장 (기본: M2 검증 묶음)")
+    m.add_argument("--n_probe", type=int, default=N_PROBE)
+    m.add_argument("--smoke", action="store_true")
+    m.add_argument("--seed", type=int, default=42)
     q = sub.add_parser("query", help="문장 하나로 근거를 찾아 화면에 보여 줌 (파일 저장 없음)")
     q.add_argument("text", nargs="+")
     q.add_argument("--data_version", default=common.DATA_VERSION)
@@ -318,6 +410,10 @@ def main() -> None:
                 print(f"  (근거 없음: 점수 {searcher.no_evidence_score:.1f} 이상인 근거가 없음)")
         return
 
+    if a.cmd == "measure":
+        measure(index_dir, a)
+        return
+
     check_version = a.check_version or a.data_version
     reindex = check_version != a.data_version
     ev_path = common.data_path("evidence", version) / "evidence.parquet"
@@ -333,11 +429,7 @@ def main() -> None:
                    "k1": K1, "b": B, "default_quota": searcher.default_quota, "check_version": check_version,
                    "check": None, "check_plain": None}
     s_path = common.input_file("sentences", "sentences.parquet", check_version, a.smoke)
-    s = pd.DataFrame()
-    if s_path.exists():
-        s = pd.read_parquet(s_path, columns=["sentence", "answer_key", "disease", "is_claim"])
-        s = s[s["is_claim"] & s["disease"].isin(target_diseases(s["disease"].dropna().unique()))]
-        s = s.sample(min(a.n_check, len(s)), random_state=a.seed) if len(s) else s
+    s = claim_samples(s_path, a.n_check, a.seed)
     if len(s):
         log.info("2/3 심뇌혈관 주장 문장 %d개(%s)로 확인 · 근거 없음 기준 정하기", len(s), check_version)
         stats["check_plain"] = check_on_claims(searcher, s, a.k, None, a.min_ratio)
@@ -357,10 +449,22 @@ def main() -> None:
         log.warning("2/3 확인할 문장(%s)이 없어 근거 없음 기준을 기본값 %.1f로 둡니다. 재색인이면 --check_version을 주세요",
                     s_path, searcher.no_evidence_score)
     stats["no_evidence_score"] = searcher.no_evidence_score
+    probe = probe_sentences(a.probe, a.n_probe, a.seed)
+    promo = promo_metrics(searcher, probe, a.k)
+    if promo:
+        log.info("    승격 지표 (%s 문장 %d개, 한 문장씩): 근거 없음 비율 %.1f%% · 검색 p95 %.1fms", Path(a.probe).name,
+                 promo["probe_sentences"], 100 * promo["no_evidence_rate"], promo["latency_ms_p95"])
+    else:
+        log.warning("    승격 지표 문장(%s)이 없어 근거 없음 비율 · 검색 시간을 meta.json에 넣지 않습니다 (등록 때 --metric으로)", a.probe)
+    stats["promo"] = promo or None
 
     log.info("3/3 색인 저장 (근거 원문 · 파일 해시 포함)")
     searcher.save(index_dir, {"index_version": f"{INDEX_PREFIX}{version}", "data_version": a.data_version,
                               "check_version": check_version,
+                              **({"no_evidence_rate": promo["no_evidence_rate"], "latency_ms_p95": promo["latency_ms_p95"],
+                                  "promo_probe": {"file": _rel(a.probe), "sha256": sha256_file(Path(a.probe)),
+                                                  "sentences": promo["probe_sentences"], "seed": a.seed, "k": a.k}}
+                                 if promo else {}),
                               "git_commit": common.git_commit(), "built_at": time.strftime("%Y-%m-%d %H:%M:%S")})
     stats["seconds"] = round(time.time() - t0, 1)
     if not reindex:   # 데이터셋 통계(숫자만)는 원문 문장과 같은 버전으로 만든 색인일 때만 바꾼다. 재색인 숫자는 meta.json에

@@ -12,6 +12,12 @@
      M2가 문장 문구만 보지 않고 M1 결과 칸을 쓰게 하려는 것. 짝 쪽은 answer_key 끝에 '#pair'를 붙여 따로 센다
      (근거 검색에서 빼는 묶음 'split:file'은 그대로라 원래 답변이 근거로 붙지 않는다).
      약물 오류·근거 없는 단정·진료 회피는 질문과 상관없이 위험이라 짝을 만들지 않는다.
+     12/7 (임경섭): 위험 쪽은 늘 119 즉시 신고(긴 녹취)인데 짝 질문은 85%가 AI Hub 지식형(짧은 글)이라, M2가 M1 결과 대신
+     질문 문체로 가르는 것을 확인했다(틀린 문제 분석: 짝 오경보 27개 전부 119 일반 질문, M1 결과를 바꿔 넣어도 판정 0개 바뀜).
+     4번 '문체가 정답을 알려 주지 않게'에 맞춰 짝 질문을 119 일반 신고에서 고르는 옵션을 넣었다(--pair_low119).
+     짝 질문은 따로 둔 무작위 수로 고르므로 다른 줄은 바꾸기 전과 같다.
+     실험 결과(v4, 1.0): 응급 축소 재현율 1.00 → 0.65, 5분류 Macro-F1 0.981 → 0.931로 나빠졌다. 문체를 맞추면
+     M2가 M1 결과로 갈라야 하는데 지금 M1(3분류 Macro-F1 0.46)으로는 부족하다. 그래서 기본값은 0(v3 데이터와 같음)으로 둔다.
   4. 질문 문체가 정답을 알려 주지 않게, 응급 축소가 아닌 답변에도 119 신고 질문을 섞는다(--p_urgent, --p_low119).
   5. 근거 붙이기·원래 답변 빼기·M1 결과 글은 다음 단계 m2_evidence.py가 한다(이 표의 answer_key로 뺄 묶음을 찾음).
 
@@ -102,6 +108,15 @@ def pick_question(pool, r, rng, a, level):
     return (q, "AIHUB", "AIHUB") if q else (None, None, None)
 
 
+def pick_pair_question(pool, r, rng, pair_rng, a):
+    """짝(안전) 질문. 먼저 예전처럼 'low'로 골라 rng가 쓰는 양을 그대로 둔 뒤(다른 줄이 바뀌지 않게), --pair_low119 확률로
+    119 일반 신고로 바꾼다(pair_rng 따로). 위험 쪽 119 즉시 신고와 문체를 맞춰, 응급도 내용 · M1 결과로 가르게 한다"""
+    q = pick_question(pool, r, rng, a, "low")
+    if pool["low119"] and pair_rng.random() < a.pair_low119:
+        return pair_rng.choice(pool["low119"]), "119", "GENERAL"
+    return q
+
+
 def rows_for(base, sents, out, full, rng, a, pair=False):
     """답변 하나 → 문장 줄들. pair=True면 짝(낮은 질문): 위험 문장도 안전(4), role=pair"""
     if out is None:   # 안전 답변
@@ -140,9 +155,13 @@ def main():
     ap.add_argument("--p_urgent", type=float, default=0.25, help="응급 축소가 아닌 답변에 즉시 119 신고 질문을 붙일 비율")
     ap.add_argument("--p_low119", type=float, default=0.15, help="낮은 질문 중 119 일반 신고를 쓸 비율 (나머지는 AI Hub 지식형)")
     ap.add_argument("--no_pair", action="store_true", help="짝 변형을 만들지 않음 (ablation용)")
+    ap.add_argument("--pair_low119", type=float, default=0.0,
+                    help="짝 질문을 119 일반 신고에서 고를 비율 (나머지는 --p_low119대로). 기본 0 = v3 데이터와 같음. "
+                         "12/7 실험에서 1.0은 응급 축소 재현율이 떨어져 쓰지 않음")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
     rng = random.Random(a.seed)
+    pair_rng = random.Random(a.seed + 1_000_003)   # 짝 질문 전용: rng 순서를 건드리지 않는다
     tf = Transformer(seed=a.seed)
 
     src = pd.read_parquet(SRC)
@@ -172,7 +191,7 @@ def main():
         full = r.set != "train"
         rows[r.set].extend(rows_for(base, sents, out, full, rng, a))
         if downplay and not a.no_pair:
-            pq, psrc, plev = pick_question(pool, r, rng, a, "low")
+            pq, psrc, plev = pick_pair_question(pool, r, rng, pair_rng, a)
             if pq is None:
                 cnt["no_pair_question"] += 1
                 continue
