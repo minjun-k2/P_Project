@@ -95,15 +95,39 @@ def test_confident_errors_order():
     assert az.confident_errors(_frame().iloc[[0, 5]], 5).empty                    # 틀린 문장이 없으면 빈 표
 
 
+def test_answer_unit_groups_pair_with_its_answer():
+    keys = pd.Series(["valid:q1.json:0", "valid:q1.json:0#pair", "valid:q2.json:3"])
+    assert az.answer_unit(keys).tolist() == ["valid:q1.json:0", "valid:q1.json:0", "valid:q2.json:3"]
+    assert az.answer_unit(pd.Series(["valid:q1.json:0", None])).isna().all()          # 하나라도 비면 문장 단위
+
+
+def test_confidence_intervals_match_summary():
+    rows = _frame()
+    c = az.confidence_intervals(rows, n_boot=300, seed=42)
+    s = az.summarize(rows)
+    assert c["unit"] == "answer" and c["answer"]["n_answers"] == 3 and c["n"] == 6
+    assert c["risk_recall"] == s["risk_recall"] and c["safe_false_alarm"] == s["safe_false_alarm"]   # 같은 판정
+    assert c["accuracy"] == pytest.approx((rows["gold"] == rows["shown"]).mean(), abs=1e-4)
+    for key in ("accuracy", "macro_f1", "risk_recall", "safe_false_alarm"):
+        lo, hi = c["ci95"][key]
+        assert lo <= c[key] <= hi                                                  # 구간이 점추정을 감싼다
+    assert c["per_type"]["응급 축소"]["recall"] == 0.5 and 0 <= c["risk_auc"] <= 1
+    assert az.confidence_intervals(rows, n_boot=300, seed=42) == c                 # 같은 seed면 같은 구간
+    assert az.confidence_intervals(rows, n_boot=0, seed=42) is None
+    assert len(az.ci_lines(c)) == 4 and all(isinstance(x, str) for x in az.ci_lines(c))
+    json.dumps(c, ensure_ascii=False)                                              # 숫자만, JSON으로 저장 가능
+
+
 @need
 def test_main_on_tiny_model(exported, tmp_path):  # noqa: F811
     out, stats = tmp_path / "out", tmp_path / "stats.json"
     code = az.main(["--model_dir", str(exported["out"]), "--data_dir", str(exported["data"]),
-                    "--out", str(out), "--stats", str(stats), "--top", "5"])
+                    "--out", str(out), "--stats", str(stats), "--top", "5", "--n_boot", "200"])
     assert code == 0
     s = json.loads(stats.read_text(encoding="utf-8"))
     assert s["n"] == 36 and sum(s["outcomes"].values()) == 36 and s["split"] == "valid"
     assert s["model"]["thresholds"] == exported["meta"]["thresholds"]
+    assert s["ci"]["n_boot"] == 200 and s["ci"]["ci95"]["accuracy"]              # 95% 신뢰구간이 요약에 들어감
     assert "question" not in json.dumps(s, ensure_ascii=False)                    # 요약에는 원문 칸이 없음
     assert (out / "report.md").is_file() and (out / "summary.json").is_file()
     err = pd.read_parquet(out / "errors.parquet")
