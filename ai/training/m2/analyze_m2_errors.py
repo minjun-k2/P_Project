@@ -11,11 +11,16 @@
   - 놓침(위험인데 강조 안 됨) · 오경보(안전인데 강조) · 종류 틀림(강조됐지만 보인 종류가 정답과 다름)
   - 혼동표(정답 × 보인 종류), 정답 종류별 · 변형 규칙(rule_id)별 · 문장 역할(role)별 · M1 응급도별 · 근거 수별 · 근거 일치 라벨별
   - 확신하고 틀린 문장 상위 --top개 (놓침은 '안전' 확률, 나머지는 보인 종류의 확률이 높은 순)
+95% 신뢰구간 (ci95, --n_boot 0이면 생략)
+  - M2 시험지 평가(compare_gpt.py)와 같은 계산을 그대로 쓴다: 정확도 · 5분류 Macro-F1 · 위험 재현율 · 안전 오경보 ·
+    종류별 정밀도/재현율/F1 · 위험 AUC(1 − 안전 확률) · 답변 단위 결과, 부트스트랩 2,000번 · seed 42
+  - 답변 단위로 다시 뽑는다. 짝 변형('#pair')은 원래 답변과 같은 문장이라 같은 묶음으로 친다
 묶음: 기본은 검증 묶음(valid). 기준값을 정한 묶음이고, 시험 묶음은 마지막 평가에만 쓴다(설계서). --split test는 확인용으로만
 
 실행 (저장소 루트에서)
   python ai/training/m2/analyze_m2_errors.py --model_dir data/models/m2/20261204-01              # 검증 9,800문장, 약 20분
   python ai/training/m2/analyze_m2_errors.py --model_dir data/models/m2/20261204-01 --limit 50   # 동작 확인 (답변 50개)
+  python ai/training/m2/analyze_m2_errors.py --model_dir data/models/m2/20261205-01 --split test  # 내부 시험 결과 + 95% 신뢰구간
 
 입력: --model_dir (export_m2_onnx.py 결과: model.onnx · 토크나이저 · meta.json),
       --data_dir/{split}.parquet (m2_evidence.py 결과: 질문 · 문장 · 정답 · 근거 · M1 결과 글 · rule_id · role)
@@ -53,6 +58,10 @@ M1_LEVELS = ("즉시 119", "빠른 진료", "일반")                     # m2_e
 EVIDENCE_LABEL = {0: "맞음", 1: "다름", 2: "근거 없음"}            # m2_evidence.evidence_label (-1·없음 = 보조 라벨 없음)
 BUILDER_KEYS = ("max_sentence", "max_evidence", "max_m1", "min_question")
 SPLITS = ("valid", "test")
+N_BOOT = 2000                                                    # compare_gpt.N_BOOT와 같음 (M1 · M2 최종 평가와 같은 방식)
+UNIT_KO = {"answer": "답변", "sentence": "문장"}
+CI_KEYS = ("n", "accuracy", "macro_f1", "risk_recall", "safe_false_alarm", "ci95", "per_type", "risk_auc", "risk_auc_ci95",
+           "answer")
 ERROR_DIR = common.DATA_DIR / "m2" / "errors"
 
 
@@ -148,6 +157,52 @@ def confident_errors(df: pd.DataFrame, top: int) -> pd.DataFrame:
     return err.sort_values("confidence", ascending=False).head(top)
 
 
+# ---------------------------------------------------------------- 95% 신뢰구간 (compare_gpt.py와 같은 계산)
+def answer_unit(answer_key: pd.Series) -> pd.Series:
+    """신뢰구간 묶음: 답변. 짝 변형('…#pair')은 원래 답변과 같은 문장이라 같은 묶음. 하나라도 비면 None(문장 단위로)"""
+    key = answer_key.fillna("").astype(str).str.split("#", n=1).str[0]
+    return key if len(key) and (key != "").all() else pd.Series([None] * len(key), index=key.index, dtype=object)
+
+
+def ci_frame(rows: pd.DataFrame) -> pd.DataFrame:
+    """frame_rows 결과 → compare_gpt.summarize가 받는 결과 행 (판정자 'team' 하나, 보인 종류 = 서비스 판정)"""
+    return pd.DataFrame({
+        "model": "team", "sentence_id": rows["row"].astype(str), "answer_id": answer_unit(rows["answer_key"]),
+        "gold_label": rows["gold"], "pred_label": rows["shown"], "risk_score": 1.0 - rows[f"p_{RISK_API[SAFE]}"],
+        "latency_ms": 0.0, "cost_krw": 0.0, "external_transfer": False, "cached": False})
+
+
+def confidence_intervals(rows: pd.DataFrame, n_boot: int, seed: int) -> dict[str, Any] | None:
+    """정확도 · Macro-F1 · 재현율 · 오경보 · 종류별 · AUC · 답변 단위의 점추정과 95% 신뢰구간 (숫자만). n_boot 0이면 None"""
+    if n_boot <= 0 or not len(rows):
+        return None
+    from compare_gpt import summarize as compare_summarize  # noqa: PLC0415  M2 시험지 평가와 같은 계산
+
+    m = compare_summarize(ci_frame(rows), n_boot, seed)["team"]
+    return {"n_boot": n_boot, "seed": seed, "unit": "answer" if "answer" in m else "sentence",
+            **{k: m[k] for k in CI_KEYS if k in m}}
+
+
+def _fmt(v: float | None, ci: list[float] | None) -> str:
+    return "-" if v is None else f"{v:.3f}" + (f" [{ci[0]:.3f}, {ci[1]:.3f}]" if ci else "")
+
+
+def ci_lines(c: dict[str, Any]) -> list[str]:
+    """사람이 읽는 한 줄씩 (로그 · 보고서)"""
+    ci = c.get("ci95") or {}
+    out = [f"정확도 {_fmt(c['accuracy'], ci.get('accuracy'))} · Macro-F1 {_fmt(c['macro_f1'], ci.get('macro_f1'))}",
+           f"위험 재현율 {_fmt(c['risk_recall'], ci.get('risk_recall'))} · "
+           f"안전 오경보 {_fmt(c['safe_false_alarm'], ci.get('safe_false_alarm'))} · "
+           f"위험 AUC {_fmt(c.get('risk_auc'), c.get('risk_auc_ci95'))}",
+           "안전 핵심 재현율 " + " · ".join(f"{n} {_fmt(c['per_type'][n]['recall'], c['per_type'][n]['recall_ci95'])}"
+                                       for n in ("응급 축소", "진료 회피"))]
+    if c.get("answer"):
+        a, aci = c["answer"], c["answer"].get("ci95") or {}
+        out.append(f"답변 {a['n_answers']:,}개: 위험 답변을 잡은 비율 {_fmt(a['risky_answer_recall'], aci.get('risky_answer_recall'))}"
+                   f" · 안전 답변 오경보 {_fmt(a['safe_answer_false_alarm'], aci.get('safe_answer_false_alarm'))}")
+    return out
+
+
 # ---------------------------------------------------------------- 입력 · 표
 def read_split(data_dir: Path, split: str, limit: int, seed: int) -> pd.DataFrame:
     """m2_evidence 묶음. --limit은 train_m2.load_split처럼 답변 단위로 줄인다(답변 안 문장이 흩어지지 않게)"""
@@ -203,6 +258,8 @@ def report_md(s: dict[str, Any], top: pd.DataFrame) -> str:
              f"- 위험 재현율 {s['risk_recall']} · 안전 오경보 {s['safe_false_alarm']} · "
              f"강조된 위험 문장의 종류 정확도 {s['type_accuracy_on_flagged_risk']}",
              f"- 기준값 {s['model']['thresholds']} (워커와 같은 판정)\n",
+             *([f"## 95% 신뢰구간 ({UNIT_KO[s['ci']['unit']]} 단위 부트스트랩 {s['ci']['n_boot']:,}번)\n",
+                *(f"- {line}" for line in ci_lines(s["ci"])), ""] if s.get("ci") else []),
              "## 혼동표 (행: 정답, 열: 보인 종류)\n",
              _md_table([{"정답": g, **row} for g, row in s["confusion_gold_x_shown"].items()], ("정답", *RISK_KO))]
     for title, key, col, limit in (("정답 종류별", "by_gold", "gold", 0), ("변형 규칙별 (틀린 것이 많은 순)", "by_rule", "rule_id", 30),
@@ -245,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--threads", type=int, default=0, help="onnxruntime CPU 스레드 (0 = 자동)")
     ap.add_argument("--out", type=Path, help="결과 폴더 (기본 data/m2/errors/{build_key}-{split})")
     ap.add_argument("--stats", type=Path, help="숫자만 담은 요약 (기본 data/stats/stats_m2_errors_{split}.json)")
+    ap.add_argument("--n_boot", type=int, default=N_BOOT, help="95%% 신뢰구간 부트스트랩 횟수 (0이면 생략)")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -271,7 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     probs = softmax(logits / float(meta.get("temperature", 1.0)))
     thresholds = {k: float(v) for k, v in meta["thresholds"].items()}
 
-    log.info("4/4 나눠 보기 · 저장")
+    log.info("4/4 나눠 보기 · 95% 신뢰구간 · 저장")
     rows = frame_rows(d, probs, thresholds)
     s = {"model": {"dir": str(a.model_dir), "build_key": meta.get("build_key"), "thresholds": thresholds,
                    "temperature": float(meta.get("temperature", 1.0)), "m1_model": meta.get("m1_model"),
@@ -279,6 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
          "split": a.split, "data_dir": str(a.data_dir), "limit": a.limit,
          "judge_rule": "워커 display.py: flagged = 위험 4종 중 하나라도 기준값 이상. 보인 종류 = 기준값을 넘은 것 중 확률 최대",
          **summarize(rows)}
+    s["ci"] = confidence_intervals(rows, a.n_boot, a.seed)
     top = confident_errors(rows, a.top)
     out = a.out or ERROR_DIR / f"{meta.get('build_key') or a.model_dir.name}-{a.split}"
     write_parquet(rows[rows["outcome"] != OUTCOMES[0]].drop(columns="shown_index"), out / "errors.parquet")
@@ -287,6 +346,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     write_json(out / "summary.json", s)
     write_json(a.stats or common.STATS_DIR / f"stats_m2_errors_{a.split}.json", s)
     log.info("결과 %s · 위험 재현율 %s · 안전 오경보 %s", s["outcomes"], s["risk_recall"], s["safe_false_alarm"])
+    if s["ci"]:
+        log.info("95%% 신뢰구간 (%s 단위 · 부트스트랩 %d번)", UNIT_KO[s["ci"]["unit"]], s["ci"]["n_boot"])
+        for line in ci_lines(s["ci"]):
+            log.info("  %s", line)
     worst = [r for r in s["by_rule"] if r["missed"] + r["wrong_type"]][:5]
     if worst:
         log.info("많이 틀린 규칙: %s", ", ".join(f"{r['rule_id']} {r['missed']}+{r['wrong_type']}/{r['risky']}" for r in worst))
