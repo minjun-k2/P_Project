@@ -15,8 +15,9 @@ from sklearn.metrics import f1_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # ai/training/m2
 import compare_gpt as cg  # noqa: E402
-from compare_gpt import (RISK, GPTJudge, MonthlyCapReached, Prompt, compare_to_team, load_input, mask_pii,  # noqa: E402
-                         parse_label, summarize, team_rows, to_label)
+from compare_gpt import (RAG_SOURCES, RISK, ExternalTransferBlocked, GPTJudge, MonthlyCapReached, Prompt,  # noqa: E402
+                         compare_to_team, load_input, mask_pii, parse_label, rag_evidence, run_gpt, summarize,
+                         team_rows, to_label)
 
 
 def test_prompt_file_renders_with_and_without_evidence():
@@ -231,3 +232,73 @@ def test_compare_to_team_only_on_common_sentences_and_needs_team():
 def test_smoke_input_has_no_answer_unit():
     df = load_input(None, smoke=True, allow_aihub_input=False, limit=None)
     assert df["answer_id"].isna().all() and len(df) == 5
+
+
+# ---------------------------------------------------------------- gpt_rag 근거: 별표 1만 (AI Hub 답변 2026-12-10)
+_EV = pd.DataFrame({   # 지어낸 근거. 의료진답변 · 의학지식(AI Hub 출처)이 같은 단어를 더 많이 가져 점수가 더 높다
+    "evidence_id": [f"E-{i:07d}" for i in range(5)],
+    "source_type": ["법정응급증상", "법정응급증상", "의료진답변", "의학지식", "의료진답변"],
+    "text": ["급성 흉통 심혈관계 응급증상", "급성 의식장애 신경학적 응급증상", "급성 흉통 흉통 흉통 바로 병원",
+             "흉통 흉통 급성 심근경색", "두통 휴식"],
+    "group": ["law", "law", "train:q1.json", "kn:D-1", "train:q2.json"],
+})
+
+
+def _searcher(no_evidence_score=0.0):
+    from baselines import simple_tokenize  # noqa: PLC0415
+    from search_evidence import EvidenceSearcher  # noqa: PLC0415
+
+    return EvidenceSearcher.build(_EV, simple_tokenize, no_evidence_score=no_evidence_score)
+
+
+def test_rag_sources_are_law_only():
+    from build_evidence import SOURCE_LAW  # noqa: PLC0415
+
+    assert RAG_SOURCES == (SOURCE_LAW,)
+
+
+def test_rag_evidence_sends_only_law_even_when_aihub_ranks_higher():
+    s = _searcher()
+    top_all = s.search(["급성 흉통"], k=3, quota=None)[0]
+    assert top_all[0].source_type != "법정응급증상"                       # 전체 순위 1등은 AI Hub 근거
+    ev = rag_evidence(s, ["급성 흉통", "전혀 상관없는 낱말"], k=3)
+    assert ev[0] and all(h.source_type in RAG_SOURCES for h in ev[0])
+    assert ev[0][0].evidence_id == "E-0000000"                            # 별표 1 안에서 가장 맞는 것이 먼저
+    assert ev[1] == []                                                    # 겹치는 단어가 없으면 근거 없음
+
+
+def test_rag_evidence_keeps_no_evidence_score():
+    s = _searcher()
+    score = rag_evidence(s, ["급성 흉통"], k=3)[0][0].score
+    assert rag_evidence(_searcher(no_evidence_score=score + 0.01), ["급성 흉통"], k=3) == [[]]
+
+
+def test_run_gpt_refuses_non_law_evidence_before_sending(tmp_path):
+    from search_evidence import Hit  # noqa: PLC0415
+
+    calls = []
+    j = GPTJudge("gpt-test", Prompt.load(), 1000, 4000, monthly_cap_krw=100, root=tmp_path, post=_fake_post(calls))
+    df = load_input(None, smoke=True, allow_aihub_input=False, limit=1)
+    leak = [[Hit("E-0000002", 9.0, "의료진답변", "급성 흉통 흉통 흉통 바로 병원")]]
+    with pytest.raises(ExternalTransferBlocked):
+        run_gpt(df, j, "gpt_rag", leak)
+    assert calls == []                                                    # 한 건도 보내지 않음
+    ok = [[Hit("E-0000000", 3.0, "법정응급증상", "급성 흉통 심혈관계 응급증상")]]
+    rows, _ = run_gpt(df, j, "gpt_rag", ok)
+    assert len(calls) == 1 and rows[0]["evidence_ids"] == ["E-0000000"]
+    assert "(법정응급증상) 급성 흉통" in calls[0]["messages"][1]["content"]
+
+
+def test_aihub_sentences_never_go_to_gpt(tmp_path, monkeypatch):
+    for flag in ("--allow_aihub_input", "--allow_aihub_evidence"):          # 켜는 스위치 자체가 없다
+        monkeypatch.setattr(sys, "argv", ["compare_gpt.py", "--smoke", "--dry_run", flag])
+        with pytest.raises(SystemExit) as e:
+            cg.main()
+        assert e.value.code == 2
+    pytest.importorskip("pyarrow")
+    f = tmp_path / "in.parquet"
+    pd.DataFrame({"sentence_id": ["S-1"], "question": ["질문"], "sentence": ["문장"], "gold_label": ["안전"],
+                  "from_aihub": [True]}).to_parquet(f)
+    with pytest.raises(SystemExit):
+        load_input(f, smoke=False, allow_aihub_input=False, limit=None)
+    assert len(load_input(f, smoke=False, allow_aihub_input=True, limit=None)) == 1   # team만(로컬)은 허용
