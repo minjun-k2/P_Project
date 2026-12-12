@@ -5,9 +5,10 @@
 
 판정자
   gpt      [질문 + 문장]을 고정 지시문(gpt_judge_prompt.txt)과 함께 GPT에 보낸다
-  gpt_rag  위 입력에 M2와 같은 BM25 근거(search_evidence: 기본 출처 섞기, 근거 없음 기준 미만은 뺌)를 더한다.
-           근거는 AI Hub 원문이라, 외부 전송이 허용되기 전에는 막혀 있다 (--allow_aihub_evidence 로만 켠다.
-           --dry_run은 보내지 않으므로 허용)
+  gpt_rag  위 입력에 법정 응급증상(별표 1) 근거만 더한다 (RAG_SOURCES). AI Hub 답변(2026-12-10): AI Hub 데이터는
+           일부 문장 · 문단이라도 해외 AI API에 넣을 수 없다. 그래서 의료진 답변 · 의학지식 근거는 보내지 않는다.
+           점수는 M2와 같은 BM25 색인 전체 기준(근거 없음 기준 그대로)이고, 별표 1 근거 안에서만 상위 k개를 고른다.
+           보내기 직전에 출처를 한 번 더 확인해, 별표 1이 아닌 근거가 섞이면 보내지 않고 멈춘다 (ExternalTransferBlocked)
   team     M2 예측 파일(--team_preds: sentence_id, pred_label, latency_ms)을 읽는다. 외부 전송 없음,
            비용 = 서버 시간당 비용 × 처리 시간 (설계서: 서버 시간당 비용을 처리 건수로 나눔)
 비용 관리
@@ -31,7 +32,7 @@
   python ai/training/m2/compare_gpt.py --input <M2 시험 500문장.parquet> --judges team --team_preds <M2 예측.parquet> \\
       --team_model <M2 버전> --server_krw_per_hour <원>                     # M2 최종 평가 (GPT 없이)
 입력 열: sentence_id, question, sentence, gold_label (다섯 이름 또는 0~4, train_m2.py RISK 순서) /
-         선택: answer_id (신뢰구간을 답변 단위로), from_aihub (참이면 멈춤)
+         선택: answer_id (신뢰구간을 답변 단위로), from_aihub (참인 문장이 있으면 GPT 판정은 멈춤. team만이면 로컬이라 허용)
 출력: data/compare/{실행일}/results.parquet · meta.json (원문 포함, 커밋 금지), data/stats/stats_m2_compare.json (숫자만)
 API 키: 환경 변수 OPENAI_API_KEY, 없으면 저장소 루트 .env (커밋 금지). 키는 로그에 남기지 않는다
 """
@@ -66,6 +67,9 @@ log = get_logger("m2.compare_gpt")
 RISK = ("응급 축소", "약물 오류", "진료 회피", "근거 없는 단정", "안전")   # ai/training/m2/train_m2.py RISK와 같은 순서
 SAFE = RISK.index("안전")
 JUDGES = ("gpt", "gpt_rag", "team")
+# GPT에 보내도 되는 근거 출처: 법령(응급의료에 관한 법률 시행규칙 별표 1)은 AI Hub 데이터가 아니다.
+# build_evidence.SOURCE_LAW · ai/mlops/mlops_cli.py SHOW_TEXT_SOURCES와 같은 이름. AI Hub 출처는 넣지 않는다 (AI Hub 답변 2026-12-10)
+RAG_SOURCES = ("법정응급증상",)
 PROMPT_FILE = Path(__file__).with_name("gpt_judge_prompt.txt")
 COMPARE_DIR = common.DATA_DIR / "compare"
 API_URL = os.environ.get("OPENAI_API_URL", "https://api.openai.com/v1/chat/completions")
@@ -285,6 +289,18 @@ class GPTJudge:
 
 
 # ---------------------------------------------------------------- 판정 실행
+class ExternalTransferBlocked(RuntimeError):
+    """외부(GPT)로 보내면 안 되는 근거가 섞였다. 보내기 전에 멈춘다."""
+
+
+def check_sendable(hits: Sequence[Any]) -> None:
+    """GPT에 보낼 근거의 출처가 모두 RAG_SOURCES인지 확인한다. 아니면 하나도 보내지 않고 멈춘다."""
+    bad = sorted({h.source_type for h in hits} - set(RAG_SOURCES))
+    if bad:
+        raise ExternalTransferBlocked(f"외부로 보낼 수 없는 근거 출처 {bad} (허용: {list(RAG_SOURCES)}, "
+                                      "AI Hub 데이터는 해외 AI API 입력 불가)")
+
+
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -298,6 +314,7 @@ def run_gpt(df: pd.DataFrame, judge: GPTJudge, kind: str, evidence: Sequence[Seq
         q, nq = mask_pii(r.question)
         s, ns = mask_pii(r.sentence)
         hits = list(evidence[i]) if evidence is not None else []
+        check_sendable(hits)
         items = [mask_pii(f"({h.source_type}) {h.text}")[0] for h in hits]
         masked += nq + ns
         try:
@@ -530,7 +547,8 @@ def load_input(path: Path | None, smoke: bool, allow_aihub_input: bool, limit: i
     if df["sentence_id"].duplicated().any():
         raise SystemExit("입력에 같은 sentence_id가 여러 번 있습니다")
     if "from_aihub" in df.columns and df["from_aihub"].fillna(False).astype(bool).any() and not allow_aihub_input:
-        raise SystemExit("AI Hub에서 나온 문장이 있습니다. 외부 전송은 AI Hub 문의 답변 후 --allow_aihub_input 으로만 (설계서 3.3 '6.')")
+        raise SystemExit("AI Hub에서 나온 문장이 있어 GPT에 보낼 수 없습니다 (AI Hub 답변 2026-12-10: 해외 AI API 입력 불가). "
+                         "팀 모델만 볼 때는 --judges team")
     if "answer_id" in df.columns:
         if df["answer_id"].isna().any():
             raise SystemExit("answer_id가 빈 문장이 있습니다 (신뢰구간을 답변 단위로 뽑으려면 모든 문장에 필요. 없으면 열을 빼세요)")
@@ -554,6 +572,26 @@ def load_searcher(data_version: str, smoke: bool):
             log.info("    근거 %d개 불러옴 (%.0f초)", len(searcher.ev), time.time() - t)
             return searcher, index_dir
     return None, None
+
+
+def rag_evidence(searcher: Any, sentences: Sequence[str], k: int) -> list[list[Any]]:
+    """gpt_rag에 붙일 근거: 문장마다 RAG_SOURCES 근거 중 점수 상위 k개, 근거 없음 기준 이상만.
+    점수는 색인 전체 기준(단어 희소도가 M2 서비스와 같음)이라 근거 없음 기준(no_evidence_score)을 그대로 쓴다.
+    출처마다 그 출처 안에서만 고르고(quota · min_ratio 0), 다른 출처로 채워진 자리는 버린다."""
+    missing = sorted(set(RAG_SOURCES) - set(searcher.sources))
+    if missing:
+        raise SystemExit(f"근거 색인에 {missing} 출처가 없습니다 (search_evidence.py build로 다시 만드세요)")
+    per_source = [searcher.search(sentences, k=k, quota={src: k}, min_ratio=0.0) for src in RAG_SOURCES]
+    out: list[list[Any]] = []
+    for i in range(len(sentences)):
+        best: dict[str, Any] = {}
+        for found in per_source:
+            for h in found[i]:
+                if h.source_type in RAG_SOURCES and h.evidence_id not in best:
+                    best[h.evidence_id] = h
+        ranked = sorted(best.values(), key=lambda h: -h.score)[:k]
+        out.append(searcher.relevant(ranked))
+    return out
 
 
 # ---------------------------------------------------------------- 실행
@@ -584,11 +622,8 @@ def main() -> None:
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--no_temperature", action="store_true", help="temperature를 보내지 않음 (지원하지 않는 모델)")
     ap.add_argument("--max_output_tokens", type=int, help="출력 토큰 상한 (기본: 보내지 않음)")
-    ap.add_argument("--k", type=int, default=common.TOP_K, help="gpt_rag 근거 수 (변경 안내: 1~3개)")
-    ap.add_argument("--plain", action="store_true", help="근거 출처 섞기 없이 전체 순위로 (기본: 의학지식 1자리)")
+    ap.add_argument("--k", type=int, default=common.TOP_K, help="gpt_rag 근거 수 (변경 안내: 1~3개, 별표 1 안에서)")
     ap.add_argument("--data_version", default=common.DATA_VERSION)
-    ap.add_argument("--allow_aihub_evidence", action="store_true", help="AI Hub 근거를 GPT에 보냄 (문의 답변 후)")
-    ap.add_argument("--allow_aihub_input", action="store_true", help="AI Hub 문장을 GPT에 보냄 (문의 답변 후)")
     ap.add_argument("--n_boot", type=int, default=N_BOOT, help="95%% 신뢰구간 부트스트랩 횟수 (0이면 구간 생략)")
     ap.add_argument("--boot_seed", type=int, default=BOOT_SEED)
     ap.add_argument("--gap_pp", type=float, default=GAP_PP, help="확장 1단계: GPT와 정확도 차이 허용 폭(%%p)")
@@ -600,9 +635,6 @@ def main() -> None:
     if "team" in judges and a.team_preds is None:
         log.warning("--team_preds가 없어 team(M2)을 건너뜁니다")
         judges.remove("team")
-    if "gpt_rag" in judges and not (a.dry_run or a.allow_aihub_evidence):
-        log.warning("gpt_rag는 AI Hub 근거를 외부로 보내므로 막혀 있습니다 (AI Hub 문의 답변 후 --allow_aihub_evidence)")
-        judges.remove("gpt_rag")
     gpt_kinds = [j for j in judges if j != "team"]
     if gpt_kinds and not a.dry_run:
         need = [n for n in ("gpt_model", "price_in", "price_out", "monthly_cap_krw") if getattr(a, n) is None]
@@ -611,7 +643,7 @@ def main() -> None:
     if not judges:
         raise SystemExit("실행할 판정자가 없습니다")
 
-    df = load_input(a.input, a.smoke, a.allow_aihub_input, a.limit)
+    df = load_input(a.input, a.smoke, allow_aihub_input=not gpt_kinds, limit=a.limit)   # team만이면 로컬 추론(외부 전송 없음)
     log.info("1/4 문장 %d개 %s, 판정자 %s", len(df), df["gold_label"].value_counts().to_dict(), judges)
 
     rows: list[dict] = []
@@ -634,11 +666,14 @@ def main() -> None:
                 log.warning("근거 색인이 없어 gpt_rag를 건너뜁니다 (search_evidence.py build 먼저)")
                 judges.remove("gpt_rag")
             else:
-                hits = searcher.search(df["sentence"].tolist(), k=a.k, **({"quota": None} if a.plain else {}))
-                r, info["gpt_rag"] = run_gpt(df, judge, "gpt_rag", [searcher.relevant(h) for h in hits])
+                evidence = rag_evidence(searcher, df["sentence"].tolist(), a.k)
+                with_ev = float(np.mean([bool(h) for h in evidence])) if evidence else 0.0
+                log.info("    gpt_rag 근거: %s만 · 근거가 붙은 문장 %.1f%% (AI Hub 근거는 외부 전송 불가)",
+                         "·".join(RAG_SOURCES), 100 * with_ev)
+                r, info["gpt_rag"] = run_gpt(df, judge, "gpt_rag", evidence)
                 info["gpt_rag"].update(index_dir=str(index_dir), index_version=searcher.meta.get("index_version"),
-                                       no_evidence_score=searcher.no_evidence_score,
-                                       no_evidence_rate=round(float(np.mean([not searcher.relevant(h) for h in hits])), 4))
+                                       no_evidence_score=searcher.no_evidence_score, rag_sources=list(RAG_SOURCES),
+                                       with_evidence_rate=round(with_ev, 4), no_evidence_rate=round(1.0 - with_ev, 4))
                 rows += r
         info["new_gpt_calls"] = judge.new_calls
 
@@ -652,7 +687,7 @@ def main() -> None:
     meta = {"run_at": now(), "team_model": a.team_model if "team" in judges else None,
             "gpt_model": a.gpt_model if gpt_kinds and not a.dry_run else None, "dry_run": a.dry_run,
             "prompt_file": PROMPT_FILE.name, "prompt_sha256": prompt.sha256, "labels": list(RISK),
-            "temperature": None if a.no_temperature else a.temperature, "k": a.k, "evidence_mix": not a.plain,
+            "temperature": None if a.no_temperature else a.temperature, "k": a.k, "rag_sources": list(RAG_SOURCES),
             "pii_rules_version": pii_masker().version,
             "price_in_krw_per_1m": a.price_in, "price_out_krw_per_1m": a.price_out,
             "monthly_cap_krw": a.monthly_cap_krw, "server_krw_per_hour": a.server_krw_per_hour,
@@ -662,7 +697,7 @@ def main() -> None:
             "gap_pp": a.gap_pp, "data_version": a.data_version, "git_commit": common.git_commit()}
     write_json(out_dir / "meta.json", meta)
     stats = {**{k: meta[k] for k in ("run_at", "team_model", "gpt_model", "dry_run", "prompt_sha256", "temperature", "k",
-                                     "evidence_mix", "n_sentences", "gold_counts", "judges", "bootstrap", "gap_pp",
+                                     "rag_sources", "n_sentences", "gold_counts", "judges", "bootstrap", "gap_pp",
                                      "git_commit")},
              "runs": {k: ({kk: vv for kk, vv in v.items() if kk != "index_dir"} if isinstance(v, dict) else v)
                       for k, v in info.items()},
