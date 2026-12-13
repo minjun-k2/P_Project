@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { HistoryApi, titleError } from '@/api/history';
 import type { SavedSession } from '@/api/history';
@@ -45,7 +45,8 @@ export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, on
   }
 
   return <Modal visible={visible} transparent animationType="fade" onRequestClose={() => selected ? setSelected(null) : onClose()}>
-    <View style={styles.root}>
+    {/* Modal은 앱의 SafeAreaProvider 밖에 그려져 여백이 0으로 들어오므로 안에서 다시 잰다 (iPhone 상태 표시줄 겹침) */}
+    <SafeAreaProvider><View style={styles.root}>
       <Pressable accessibilityRole="button" accessibilityLabel="상담 기록 닫기" style={StyleSheet.absoluteFill} onPress={onClose} />
       <SafeAreaView style={styles.panel} accessibilityViewIsModal accessibilityElementsHidden={selected !== null} importantForAccessibility={selected ? 'no-hide-descendants' : 'auto'}>
         <View style={styles.heading}>
@@ -109,7 +110,7 @@ export function HistoryPanel({ visible, selectedId, onClose, onNew, onSelect, on
           </ScrollView>
         </SafeAreaView>
       </KeyboardAvoidingView> : null}
-    </View>
+    </View></SafeAreaProvider>
   </Modal>;
 }
 

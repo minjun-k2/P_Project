@@ -27,7 +27,7 @@ export default function StartScreen() {
           <Text style={styles.cardText}>{feature.description}</Text>
         </View>)}</View>
         <Text style={styles.scope}>집중 검사 범위 · 심뇌혈관 7개 질환</Text>
-        <Text style={styles.notice}>진단·처방을 대신하지 않습니다. 현재 AI 답변 생성과 모델 검사는 준비 중입니다.</Text>
+        <Text style={styles.notice}>진단·처방을 대신하지 않습니다. 결과는 확률과 근거로 보여 드리는 참고 정보예요.</Text>
         {recoveryError ? <View><Message>{recoveryError}</Message><TextLink label="로그인 복구 다시 시도" onPress={() => { void session.restore(); }} /></View> : null}
       </View>
       <View style={styles.actions}>
