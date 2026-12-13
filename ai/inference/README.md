@@ -43,6 +43,8 @@ python -m worker
 WORKER_ENGINE=baseline WORKER_M1_DIR=../../data/models/m1/20261125-01 python -m worker
 ```
 
+학과 서버(ceprj3)에서 돌리는 방법은 [`deploy/ceprj3/README.md`](deploy/ceprj3/README.md)(가상환경 없이 서버 python3, 올리기·점검·실행 스크립트).
+
 모델 폴더를 못 읽으면(파일 없음 702, 해시 다름 703, 버전 다름·읽기 실패 704) 워커는 작업을 가져가지 않고 멈춘다.
 그동안 서버는 2초 뒤 응급 단어 규칙만으로 119 안내를 하고(710), 답변은 '검사 대기'로 둔다. 잘못된 엔진으로 '안전'을 내지 않기 위해서다.
 
