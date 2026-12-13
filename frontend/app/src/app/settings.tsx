@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { nicknameError } from '@/api/account';
 import { ApiError, errorMessage } from '@/api/client';
@@ -95,7 +95,7 @@ export default function SettingsScreen() {
   return <Screen>
     <Header title="설정" />
     <View style={styles.profile}>
-      <View style={styles.avatar}><Text style={styles.avatarText}>G</Text></View>
+      <View style={styles.avatar}><Text style={styles.avatarText}>{(user?.nickname || user?.login_id || '?').slice(0, 1).toUpperCase()}</Text></View>
       <View style={styles.profileText}><Text style={styles.loginId}>{user?.login_id}</Text><Text style={styles.nickname}>{user?.nickname}</Text></View>
       <Pressable accessibilityRole="button" disabled={pending || loading} style={styles.edit} onPress={() => { setNickname(user?.nickname ?? ''); setEditing(value => !value); setError(null); }}><Text style={styles.link}>{editing ? '취소' : '수정'}</Text></Pressable>
     </View>
@@ -128,7 +128,7 @@ export default function SettingsScreen() {
         </ScrollView></SafeAreaView>
     </Modal>
     <Modal visible={withdrawal} transparent animationType="slide" onRequestClose={() => { if (!pending) { setWithdrawal(false); setPassword(''); } }}>
-      <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <SafeAreaProvider><KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <Pressable accessibilityRole="button" accessibilityLabel="탈퇴 취소" disabled={pending} style={StyleSheet.absoluteFill} onPress={() => { setWithdrawal(false); setPassword(''); }} />
         <SafeAreaView edges={['bottom']} style={styles.sheet} accessibilityViewIsModal>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetContent}>
@@ -145,7 +145,7 @@ export default function SettingsScreen() {
             </View>
           </ScrollView>
         </SafeAreaView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingView></SafeAreaProvider>
     </Modal>
   </Screen>;
 }
