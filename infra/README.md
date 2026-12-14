@@ -2,6 +2,9 @@
 
 Google Cloud 배포 설정 (VM · Docker Compose · GitHub Actions)
 
+- 운영 배포(무료, Azure for Students VM 1대): [`vm/README.md`](vm/README.md). 학과 서버 워커가 이 서버로 롱 폴링한다
+- GCP 배포 준비안: [`gcp/README.md`](gcp/README.md)
+
 ## 로컬 MariaDB
 
 `docker-compose.yml`은 MariaDB와 Spring Boot API를 구성합니다. Compose 프로젝트는
