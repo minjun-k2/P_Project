@@ -11,11 +11,11 @@
 !/metro.config.js
 !/tsconfig.json
 !/LICENSE
-!/src/
+!/src
 !/src/**
-!/assets/
+!/assets
 !/assets/**
-!/scripts/
+!/scripts
 !/scripts/**
 
 # Never re-include local environment files or signing credentials.
