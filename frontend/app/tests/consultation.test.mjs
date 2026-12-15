@@ -203,6 +203,12 @@ test('masking failure preserves 119 guidance even after failed/GENERAL check and
   await f.conversation.send('가상 후속 질문');
   assert.equal(f.conversation.getSnapshot().emergency.level, 'IMMEDIATE_119');
   assert.equal(retainEmergency(urgent, null).level, 'IMMEDIATE_119');
+  const modelLater = { level: 'IMMEDIATE_119', by: 'MODEL', guidance: '가상 모델 안내', probs: { IMMEDIATE_119: 0.7, URGENT_CARE: 0.2, GENERAL: 0.1 }, threshold: 0.4 };
+  const merged = retainEmergency(urgent, modelLater);
+  assert.equal(merged.by, 'RULE');
+  assert.equal(merged.guidance, '가상 응급 안내');
+  assert.equal(merged.probs.IMMEDIATE_119, 0.7);
+  assert.equal(retainEmergency(modelLater, { ...urgent, probs: { IMMEDIATE_119: 0.1, URGENT_CARE: 0.2, GENERAL: 0.7 } }).probs.IMMEDIATE_119, 0.7);
   assert.equal(readEmergency({ level: 'SAFE' }), null);
   f.conversation.dispose();
 });
