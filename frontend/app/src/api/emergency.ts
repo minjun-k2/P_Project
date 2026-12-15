@@ -38,6 +38,10 @@ export function retainEmergency(previous: EmergencyInfo | null, next: EmergencyI
   if (!next) return previous;
   const order = { GENERAL: 0, URGENT_CARE: 1, IMMEDIATE_119: 2 };
   if (order[next.level] > order[previous.level]) return next;
+  // Same level: keep the earlier guidance (often the rule) but take the model probability that arrived later.
+  if (order[next.level] === order[previous.level] && !previous.probs && next.probs) {
+    return { ...previous, probs: next.probs, ...(previous.threshold === undefined && next.threshold !== undefined ? { threshold: next.threshold } : {}) };
+  }
   return previous;
 }
 
