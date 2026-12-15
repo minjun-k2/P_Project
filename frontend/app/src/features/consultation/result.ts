@@ -204,3 +204,11 @@ export function answerSegments(answer: string, sentences: SentenceAnalysis[]): {
   if (cursor < answer.length) segments.push({ text: answer.slice(cursor), flagged: false });
   return segments;
 }
+
+/**
+ * Display only: hides Markdown markers (bold, headings) that external LLM answers may contain.
+ * Sentence offsets and highlighting still use the raw answer; only the rendered text changes.
+ */
+export function plainText(text: string): string {
+  return text.replace(/\*\*/g, '').replace(/^[ \t]*#{1,6}[ \t]+/gm, '');
+}
