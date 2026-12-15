@@ -12,7 +12,7 @@ AI 챗봇이 쓴 건강 답변을 사용자에게 보여주기 전에 검사하�
 |---|---|
 | 운영 서버 (관리자 웹 `/`, API `/api/`) | https://guardrail-manager.koreacentral.cloudapp.azure.com — Azure VM, 배포 방법 [infra/vm/README.md](infra/vm/README.md) |
 | 추론 워커 | 학과 서버 ceprj3. 시연할 때만 켠다: `ai/inference/deploy/ceprj3/start.sh` · `stop.sh` |
-| 모바일앱 APK | [릴리스 app-20261215-01](https://github.com/minjun-k2/P_Project/releases/tag/app-20261215-01) (운영 서버 연결) |
+| 모바일앱 APK | [릴리스 app-20261215-02](https://github.com/minjun-k2/P_Project/releases/tag/app-20261215-02) (운영 서버 연결) |
 | AI 모델 | 릴리스 `m1-20261201-01` · `m2-20261205-01`, 근거 색인 `evidence-v1.0` — 운영 버전으로 승격됨 |
 | DB 덤프 | [infra/db/](infra/db/README.md) (공개용: AI Hub 원문 · 계정 해시 뺌) |
 | 켬/끔 · ablation 결과 | [ai/eval/results/최종_켬끔_1215_요약.md](ai/eval/results/최종_켬끔_1215_요약.md) |
