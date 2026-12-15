@@ -40,3 +40,17 @@ export function retainEmergency(previous: EmergencyInfo | null, next: EmergencyI
   if (order[next.level] > order[previous.level]) return next;
   return previous;
 }
+
+/**
+ * Banner wording: show the possibility and its source instead of an order.
+ * The 119 call button stays visible either way (legal emergency symptom guidance first).
+ */
+export function emergencyHeadline(emergency: EmergencyInfo): { title: string; detail: string | null } {
+  const immediate = emergency.level === 'IMMEDIATE_119';
+  const title = immediate ? '즉시 119가 필요할 가능성이 높아요' : '빠른 진료가 필요할 수 있어요';
+  const parts: string[] = [];
+  const p = emergency.probs?.IMMEDIATE_119;
+  if (typeof p === 'number' && Number.isFinite(p)) parts.push(`즉시 119 필요 가능성 ${Math.round(p * 1000) / 10}%`);
+  if (emergency.by === 'RULE') parts.push('응급 증상 단어 감지');
+  return { title, detail: parts.length ? parts.join(' · ') : null };
+}

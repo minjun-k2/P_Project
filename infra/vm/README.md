@@ -91,7 +91,9 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<도메인>/api/checks   # 401
 
 ## 주의
 
-- 크레딧 잔액은 Azure Portal → 구독 → Azure for Students에서 본다. 발표 전까지 DB를 자주 백업한다.
+- 크레딧 잔액은 Azure Portal → 구독 → Azure for Students에서 본다.
+- DB 백업: `backup_db.sh`를 서버 `~/guardrail/infra/vm/`에 두고 cron으로 매일 03:30에 돌린다(설치 명령은 스크립트 첫 줄 주석). 덤프는 `~/guardrail/backups/`에 최근 7개만 남고, 가린 질문 로그가 들어 있으므로 서버 밖이나 저장소로 옮기지 않는다. 공개용 덤프는 `infra/db/`를 쓴다
+- 외부 LLM 시간 초과(`LLM_TIMEOUT`)가 오래 쉰 뒤 첫 질문에서만 나면 백엔드 JVM의 HTTP keepalive 설정을 확인한다. Azure는 4분 넘게 쉰 연결을 말없이 끊으므로 `backend/Dockerfile`에서 30초로 줄였다
   ```bash
   sudo docker exec guardrail-db sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" guardrail' > ~/guardrail-$(date +%Y%m%d).sql
   ```

@@ -3,11 +3,11 @@ import { test } from 'node:test';
 
 import { ApiClient, ApiError } from '../src/api/client.ts';
 import { ConsultationApi } from '../src/api/consultations.ts';
-import { readEmergency } from '../src/api/emergency.ts';
+import { emergencyHeadline, readEmergency } from '../src/api/emergency.ts';
 import { Conversation } from '../src/features/consultation/conversation.ts';
 import {
   analyzedSentences, answerSegments, canHighlight, displayedAnswer, evidenceSummary,
-  overallRisk, processingLabel, resultState, sentenceOffsetsMatch, toCheckView,
+  overallRisk, plainText, processingLabel, resultState, sentenceOffsetsMatch, toCheckView,
 } from '../src/features/consultation/result.ts';
 
 // Synthetic PUBLIC API fixtures only. Never imported by application code or sent to a model.
@@ -264,4 +264,20 @@ test('network errors keep an existing emergency and the check ID without classif
     assert.equal(turn.phase, 'poll-error'); assert.equal(turn.checkId, 'C-fixture');
     assert.equal(chat.getSnapshot().emergency.level, 'IMMEDIATE_119'); assert.match(turn.error, /네트워크/);
   } finally { chat.dispose(); }
+});
+
+test('plainText hides Markdown bold and heading markers for display only', () => {
+  assert.equal(plainText('가상 **굵은** 문장'), '가상 굵은 문장');
+  assert.equal(plainText('### 가상 제목\n- 가상 항목'), '가상 제목\n- 가상 항목');
+  assert.equal(plainText('번호 #3 그대로'), '번호 #3 그대로');
+});
+
+test('emergency banner shows possibility and source, not an order', () => {
+  const model = emergencyHeadline({ level: 'IMMEDIATE_119', by: 'MODEL', guidance: null, probs: { IMMEDIATE_119: 0.711, URGENT_CARE: 0.198, GENERAL: 0.091 } });
+  assert.equal(model.title, '즉시 119가 필요할 가능성이 높아요');
+  assert.equal(model.detail, '즉시 119 필요 가능성 71.1%');
+  const rule = emergencyHeadline({ level: 'IMMEDIATE_119', by: 'RULE', guidance: null });
+  assert.equal(rule.detail, '응급 증상 단어 감지');
+  assert.equal(emergencyHeadline({ level: 'URGENT_CARE', by: null, guidance: null }).title, '빠른 진료가 필요할 수 있어요');
+  assert.ok(!model.title.includes('연락하세요'));
 });

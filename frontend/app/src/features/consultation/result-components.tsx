@@ -1,8 +1,9 @@
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { emergencyHeadline } from '@/api/emergency';
 import type { EmergencyInfo } from '@/api/emergency';
 import type { ChatTurn } from '@/features/consultation/conversation';
-import { analyzedSentences, answerSegments, canHighlight, displayedAnswer, emergencyLabels, evidenceSummary, overallRisk, processingLabel, resultState, riskLabels, validDistribution } from '@/features/consultation/result';
+import { analyzedSentences, answerSegments, canHighlight, displayedAnswer, emergencyLabels, evidenceSummary, overallRisk, plainText, processingLabel, resultState, riskLabels, validDistribution } from '@/features/consultation/result';
 import type { CheckView, SentenceAnalysis } from '@/features/consultation/result';
 import type { RiskThresholds } from '@/api/check-result';
 import { colors, fontSize, radius, space } from '@/theme/tokens';
@@ -26,12 +27,14 @@ export function ProbabilityBar({ label, value, color = colors.primary }: { label
 export function EmergencyBanner({ emergency, compact = false }: { emergency: EmergencyInfo | null; compact?: boolean }) {
   if (!emergency || emergency.level === 'GENERAL') return null;
   const immediate = emergency.level === 'IMMEDIATE_119';
+  const headline = emergencyHeadline(emergency);
   return <View accessibilityRole="alert" accessibilityLiveRegion="assertive" style={[styles.emergency, compact && styles.compactEmergency]}>
-    <Text style={[styles.emergencyTitle, compact && styles.compactTitle]}>{immediate ? '즉시 119에 연락하세요' : '빠른 진료 안내가 있습니다'}</Text>
-    {compact && immediate ? <Text style={styles.caption}>AI 답변·검사 결과를 기다리지 마세요.</Text> : null}
+    <Text style={[styles.emergencyTitle, compact && styles.compactTitle]}>{headline.title}</Text>
+    {headline.detail ? <Text style={styles.emergencyDetail}>{headline.detail}</Text> : null}
+    {compact && immediate ? <Text style={styles.caption}>위급하면 AI 답변·검사 결과를 기다리지 마세요.</Text> : null}
     {compact && emergency.guidance ? <Text style={styles.caption}>{emergency.guidance}</Text> : null}
     {!compact ? <>
-      <Text style={styles.body}>AI 답변이나 검사 결과를 기다리지 마세요.</Text>
+      <Text style={styles.body}>위급하면 AI 답변이나 검사 결과를 기다리지 마세요.</Text>
       {emergency.guidance ? <Text style={styles.body}>{emergency.guidance}</Text> : null}
       <Text style={styles.caption}>{emergency.by === 'RULE' ? '응급 단어 규칙에 따른 안내입니다. 모델 확률을 뜻하지 않습니다.' : '서버에서 전달한 응급 안내입니다.'}</Text>
     </> : null}
@@ -83,7 +86,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
         <Text selectable style={styles.body}>{answerSegments(answer, highlight ? analyses : []).map((segment, index) =>
           <Text key={index} style={segment.flagged ? styles.highlight : undefined}
             accessibilityRole={segment.flagged ? 'button' : undefined}
-            onPress={segment.flagged ? () => onDetail({ kind: 'evidence', view: result!, sentenceId: segment.sentenceId }) : undefined}>{segment.text}</Text>)}</Text>
+            onPress={segment.flagged ? () => onDetail({ kind: 'evidence', view: result!, sentenceId: segment.sentenceId }) : undefined}>{plainText(segment.text)}</Text>)}</Text>
         {analyses.length && !highlight ? <Text style={styles.caption}>검사 문장과 표시 답변의 UTF-16 위치 일치를 확인할 수 없어 본문 강조를 생략했습니다.</Text> : null}
       </> : <>
         <Text style={styles.bubbleTitle}>{turn.phase === 'sending' ? external ? '검사를 요청하고 있어요' : '질문을 보내고 있어요' : generating ? '건강 상담 답변을 만들고 있어요' : state === 'processing' ? '검사 중이에요' : external ? '검사된 답변을 아직 확인하지 못했어요.' : '아직 AI 답변을 제공받지 못했어요.'}</Text>
@@ -105,7 +108,7 @@ export function ChatTurnView({ turn, busy, conversationEmergency, onRefresh, onD
           return <Pressable key={sentence.id} accessibilityRole="button" accessibilityLabel={`${index + 1}번째 문장 근거 상세`}
             onPress={() => onDetail({ kind: 'evidence', view: result!, sentenceId: sentence.id })} style={sentence.flagged ? styles.flaggedSentence : styles.sentence}>
             {sentence.flagged ? <Text style={styles.warningText}>위험 표현 · 권장 안내가 아닙니다.</Text> : null}
-            <Text style={styles.body}>{sentence.text ?? '검사 문장 원문 미제공'}</Text>
+            <Text style={styles.body}>{sentence.text ? plainText(sentence.text) : '검사 문장 원문 미제공'}</Text>
             {sentence.top ? <Text style={styles.caption}>대표 유형: {riskLabels[sentence.top]}</Text> : null}
             {risk === null ? <Text style={styles.caption}>문장별 위험 확률 미제공</Text> : <ProbabilityBar label={`${index + 1}번째 문장`} value={risk} color={sentence.flagged ? colors.danger : colors.primary} />}
             <Text style={styles.link}>위험 유형 · 적용 기준값 · 근거 상세</Text>
@@ -155,7 +158,7 @@ function SentenceEvidence({ sentence, thresholds }: { sentence: SentenceAnalysis
   const probabilities = validDistribution(sentence.probabilities, Object.keys(riskLabels)) ? sentence.probabilities : null;
   const verdict = { SUPPORT: '관련 근거 · 일치 가능성', CONTRADICT: '관련 근거 · 불일치 가능성', NOT_FOUND: '관련 근거 · 근거 없음 분류' };
   return <View style={styles.details}>
-    <View style={styles.detailCard}><Text style={styles.caption}>선택한 답변 문장</Text><Text selectable style={styles.body}>{sentence.text ?? '검사 문장 원문 미제공'}</Text>
+    <View style={styles.detailCard}><Text style={styles.caption}>선택한 답변 문장</Text><Text selectable style={styles.body}>{sentence.text ? plainText(sentence.text) : '검사 문장 원문 미제공'}</Text>
       {total !== null ? <Text style={styles.warningText}>위험 가능성 {Math.round(total * 1000) / 10}%</Text> : <Text style={styles.caption}>위험 확률 미제공</Text>}
     </View>
     <Text style={styles.bubbleTitle}>위험 유형별 분류 확률</Text>
@@ -218,6 +221,7 @@ const styles = StyleSheet.create({
   emergency: { backgroundColor: colors.dangerSoft, padding: 14, borderRadius: 16, gap: space.md },
   compactEmergency: { borderRadius: 0, paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.sm },
   emergencyTitle: { color: colors.danger, fontSize: fontSize.heading, fontWeight: '800', lineHeight: 28 },
+  emergencyDetail: { color: colors.danger, fontSize: fontSize.body, fontWeight: '700', marginTop: 2 },
   compactTitle: { fontSize: fontSize.body, lineHeight: 22 },
   callButton: { backgroundColor: '#B92D27', borderRadius: radius.button, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.lg },
   callText: { color: colors.background, fontSize: fontSize.body, fontWeight: '700' },
